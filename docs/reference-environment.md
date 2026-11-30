@@ -88,7 +88,8 @@ overwrite an existing requirements file or write it inside the checkout.
 
 Historical Windows verification used uv 0.10.7 and the pinned metadata snapshot
 below. New Windows setup using this recipe is blocked pending separate security
-review. The Linux migration does not requalify Windows or change its wheel lock.
+review. Both locks now select pip 26.3; every other wheel identity is unchanged.
+The historical Windows evidence does not qualify this updated profile.
 
 ```powershell
 uv python install 3.11.18 --python-downloads-json-url https://raw.githubusercontent.com/astral-sh/uv/0.13.6/crates/uv-python-managed/download-metadata.json --install-dir D:/vortex-environments/python --no-bin --no-registry
@@ -114,24 +115,47 @@ Select the immutable Astral archive
 `cpython-3.11.18+20261026-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz`
 from the release above. Verify the archive hash and signed provenance before
 confined extraction, then hash the resolved Python executable and record its
-full build. The uv 0.13.8 managed catalog selects a different build for 3.11.18.
-Pass the verified absolute Python path and disable managed downloads.
+full build. The historical uv 0.13.8 managed catalog selected a different build
+for 3.11.18. The new client catalog is not an approved build selector. Pass the
+verified absolute Python path and disable managed downloads.
 
-The Linux control tool is [uv 0.13.8](https://github.com/astral-sh/uv/releases/tag/0.13.8),
-asset `uv-x86_64-unknown-linux-gnu.tar.gz`, with expected archive SHA-256
-`5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91`.
+The conditional Linux control-tool candidate is
+[uv 0.13.10](https://github.com/astral-sh/uv/releases/tag/0.13.10),
+asset `uv-x86_64-unknown-linux-gnu.tar.gz`, with metadata-advertised archive SHA-256
+`bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c`.
+The [ZIP advisory](https://github.com/astral-sh/uv/security/advisories/GHSA-vjvj-3m3f-fgmm)
+prose recommends 0.13.10, while its patched-version field says `>0.13.10`. The
+[tagged fix](https://github.com/astral-sh/uv/pull/23332) supports conditional
+source-level selection; this metadata contradiction remains an execution gate.
+Require maintainer clarification or an explicitly accepted independent
+source-to-signed-artifact containment review and actual malformed-wheel negatives.
 Verify the archive bytes and signed provenance independently before extraction.
 Hash the resolved uv executable before invoking it and bind the measured hash
-to the source-specific execution approval. Archive bytes, executable hashes,
-and on-host compatibility are pending verification.
+to the source-specific execution approval. Actual candidate archive bytes, signed
+provenance, executable hash and on-host compatibility are **NOT VERIFIED**.
+Historical uv 0.13.8 qualification does not qualify this replacement.
 
 The commands below apply only to a separately authorized host after those
 checks and review of the effective Python libraries and installer TLS paths.
 Use a fresh owner-only directory and sanitized environment without inherited
 proxy settings, credentials, installer configuration or unreviewed cache.
-Review the effective CA store, endpoints and redirects for each network client.
-The venv step is offline and unseeded. The install steps use the locked HTTPS
-wheel URLs.
+Use one fresh, immutable, exclusive Mozilla-derived CA PEM for both clients.
+The first candidate source is certifi 2026.10.23; its actual replacement bytes,
+SHA-256, authenticated provenance and parsed DER/SPKI inventory are **NOT VERIFIED**.
+Fingerprint review must exclude emSign ECC Root CA - G3, related compromised
+intermediate keys and all known signing/cross-signing paths, including AAA
+Certificate Services. Absent subject strings do not establish distrust coverage.
+Actual pinned-client tests must prove approved-chain success, ambient-only trust
+rejection, invalid-chain rejection and coverage of the original/cross-signed
+paths. The old Ubuntu bundle and prior TLS handshakes remain historical.
+
+Pass the approved read-only PEM explicitly with uv `--cert` and pip
+`--use-deprecated=legacy-certs --cert`; pip `--cert` alone does not establish
+exclusive trust. Clear inherited CA/OpenSSL overrides, configuration, proxies
+and credential sources. A separately reviewed runner must enforce the approved
+CONNECT route, endpoints, redirects, quotas and pre/post PEM hashes. No insecure
+TLS flags or trust fallback are permitted. The venv step is offline and unseeded.
+The install steps use the locked original HTTPS wheel URLs.
 
 ```sh
 set -eu
@@ -147,19 +171,45 @@ set -eu
 Before installation, verify that the venv resolves to the approved interpreter.
 Compare and retain the exact UTF-8 LF requirements bytes. Stop on any mismatch.
 
-| Generated file | Expected SHA-256 |
-| --- | --- |
-| `t4-fp16-requirements.txt` | `e04a807a789efe1dc8f024097da29b9506209dd96f9b9f14633318e3dc588f27` |
-| `pip-bootstrap.txt` | `a52429ad10574417dca41969f40342c37375e8971760da1f4eb981d252fb32bb` |
+| Generated file | UTF-8 LF bytes | Expected SHA-256 |
+| --- | --- | --- |
+| `t4-fp16-requirements.txt` | 11299 | `98dc30285eaa277b03904f28825a5d15a56577999ef6a01c05bdb1572d5ec2da` |
+| `pip-bootstrap.txt` (both profiles) | 249 | `3d561f19946b3f19e45ab6ddb34dc3de7a98dbf7a37973dccb5e794819295fb7` |
+| `windows-cpu-requirements.txt` | 5808 | `6d5d0181f67ce153858344697a369c976db32ffc8afe14e8172e2156775f1e30` |
+
+Option 2 retains and independently reads back each complete locked archive
+before native installation. The installer then downloads the same original
+HTTPS URL independently and enforces the same locked hash. This adds a transfer;
+parent byte/deadline budgets must cover both passes and require separate approval.
+Matching retained and installed-source hashes establish digest equivalence, not
+that the installer consumed the retained object or shared its HTTP transaction.
+Never substitute a retained file URL, rewrite PEP 610 metadata or manufacture
+receipts from expected lock values.
+
+The following native command fragments are conditional on the reviewed runner
+and all preceding gates; they do not implement retention or containment. Each
+stage needs separate execution approval and retained-object readback before
+launch. Stage A is pip-only uv bootstrap. Stage B is pip self-reinstallation and
+full genuine original-HTTPS URL/hash receipt verification. Stage C installs the
+full environment only after B passes. `CA_EXACT` is the approved absolute PEM
+path; a placeholder or the old bundle cannot satisfy the gate.
 
 ```sh
 set -eu
-"$UV_EXACT" --no-config --no-python-downloads --no-cache pip install \
+# Stage A: only after pip archive retention/readback and separate authorization.
+"$UV_EXACT" --no-config --no-python-downloads --no-cache --cert "$CA_EXACT" pip install \
   --python "$BASE/t4-fp16/bin/python" --no-deps --require-hashes \
   --keyring-provider disabled -r "$BASE/pip-bootstrap.txt"
-PIP_CONFIG_FILE=/dev/null "$BASE/t4-fp16/bin/python" -I -m pip \
+# Stage B: separate authorization; verify genuine pip URL/hash receipts afterward.
+PIP_CONFIG_FILE=/dev/null NETRC=/dev/null "$BASE/t4-fp16/bin/python" -I -m pip \
   --disable-pip-version-check --no-input --no-cache-dir --keyring-provider disabled \
-  install --force-reinstall --require-hashes -r "$BASE/t4-fp16-requirements.txt"
+  --use-deprecated=legacy-certs --cert "$CA_EXACT" \
+  install --force-reinstall --no-deps --require-hashes -r "$BASE/pip-bootstrap.txt"
+# Stage C: separate authorization and retained full-lock readback after B passes.
+PIP_CONFIG_FILE=/dev/null NETRC=/dev/null "$BASE/t4-fp16/bin/python" -I -m pip \
+  --disable-pip-version-check --no-input --no-cache-dir --keyring-provider disabled \
+  --use-deprecated=legacy-certs --cert "$CA_EXACT" \
+  install --force-reinstall --no-deps --require-hashes -r "$BASE/t4-fp16-requirements.txt"
 PIP_CONFIG_FILE=/dev/null "$BASE/t4-fp16/bin/python" -I -m pip \
   --disable-pip-version-check check
 PIP_CONFIG_FILE=/dev/null "$BASE/t4-fp16/bin/python" \
@@ -177,11 +227,16 @@ codes with remediation. Missing dependencies, wrong interpreter, import errors
 and timeouts do not become a successful profile.
 
 The historical uv 0.10.7 verification observed empty PEP 610 archive-hash fields
-despite enforced install hashes. The Linux procedure retains the two-step
-contract. uv bootstraps only the locked pip wheel. Pip then installs the complete
-lock, including itself, and records verifiable archive hashes. The verifier refuses missing or stale
-hash receipts before importing native libraries; it never fills them from the
-expected lock to make an environment appear verified.
+despite enforced install hashes. A Stage A uv receipt lacking an archive hash
+is limited bootstrap evidence, never final receipt qualification. Stage B must
+observe genuine pip 26.3 self-reinstall receipts with the exact original HTTPS
+URL and archive hash before Stage C. Final B/C receipt gates reject missing,
+stale, hashless or wrong-URL evidence and require exact installed closure and
+RECORD checks. The verifier refuses missing or stale hash receipts before
+importing native libraries; it never fills them from the expected lock to make
+an environment appear verified. Acquisition, installation and final receipt
+verdicts remain separate; a failed install leaves retained acquisition evidence
+only and an incomplete, quarantined environment.
 
 Close running Python processes or restart the notebook kernel after installation
 before checking the profile. An already imported library can retain a different
@@ -220,13 +275,23 @@ installed all 25 locked wheels, passed `pip check`, and returned
 `2.10.0+cpu`, no CUDA runtime and zero CUDA devices; Transformers reported
 `4.53.3`. The interpreter build was `main, Oct 26 2026 14:08:50`, with Torch
 source build `449b1768410104d3ed79d3bcfe4ba1d65c7f22c0`. Installed versions,
-origins and archive-hash receipts matched the complete lock before imports.
+origins and archive-hash receipts matched the then-current complete lock before
+imports. That historical profile used pip 26.2.2; the updated pip 26.3 profile
+requires separate Windows qualification.
 
 Linux has a resolved 43-wheel inventory and reviewed target metadata only.
 Native Linux installation/imports, CUDA metadata from that installed build,
 the actual driver and T4, FP16 forward and cache growth are **NOT VERIFIED**.
 Windows forward/cache growth is also **NOT VERIFIED**. Neither execution
 profile is fully qualified.
+
+Stage A, native installation and cloud/GPU execution remain **BLOCKED** pending
+actual tool/CA provenance, advisory disposition, actual-client trust/receipt
+tests, private retention/runner implementation and separate authorization.
+The [pip 26.3 vendor inventory](https://github.com/pypa/pip/blob/26.3/src/pip/_vendor/vendor.txt)
+contains urllib3 2.8.0, replacing the reviewed affected vendored 2.7.0 paths.
+This is source evidence; the new wheel body, native TLS and receipts remain
+**NOT VERIFIED**. It does not qualify installed behavior or a pretrained golden.
 
 Current advisory review supports only the restricted native-Qwen/eager path.
 Historical pins are not vulnerability-free. In particular:
@@ -389,9 +454,9 @@ The fence below is consumed directly by the qualification utility.
     },
     {
       "name": "pip",
-      "version": "26.2.2",
-      "url": "https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl",
-      "sha256": "fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70",
+      "version": "26.3",
+      "url": "https://files.pythonhosted.org/packages/07/25/ee8c38ae72d66b844ce8eb9711ba905dba21ca1a8a0c960057c41cd23337/pip-26.3-py3-none-any.whl",
+      "sha256": "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13",
       "requires": []
     },
     {
@@ -760,9 +825,9 @@ This is a resolved artifact inventory, not a Linux installation or GPU result.
     },
     {
       "name": "pip",
-      "version": "26.2.2",
-      "url": "https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl",
-      "sha256": "fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70",
+      "version": "26.3",
+      "url": "https://files.pythonhosted.org/packages/07/25/ee8c38ae72d66b844ce8eb9711ba905dba21ca1a8a0c960057c41cd23337/pip-26.3-py3-none-any.whl",
+      "sha256": "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13",
       "requires": []
     },
     {

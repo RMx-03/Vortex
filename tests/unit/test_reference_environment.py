@@ -3,6 +3,7 @@
 from copy import deepcopy
 from contextlib import redirect_stdout
 import builtins
+import hashlib
 import importlib.util
 import json
 import io
@@ -56,6 +57,115 @@ def observation_fixture(profile="windows-cpu"):
 
 
 class EnvironmentContractTests(unittest.TestCase):
+    def test_published_pip_security_identity_in_both_profiles(self):
+        expected = {"name": "pip", "version": "26.3", "requires": [],
+                    "url": "https://files.pythonhosted.org/packages/07/25/ee8c38ae72d66b844ce8eb9711ba905dba21ca1a8a0c960057c41cd23337/pip-26.3-py3-none-any.whl",
+                    "sha256": "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13"}
+        for profile, count in (("windows-cpu", 25), ("t4-fp16", 43)):
+            with self.subTest(profile=profile):
+                lock = environment.read_lock(ROOT / "docs/reference-environment.md", profile)
+                environment.validate_lock(lock)
+                self.assertEqual(len(lock["packages"]), count)
+                self.assertEqual([p for p in lock["packages"] if p["name"] == "pip"], [expected])
+
+    def test_all_non_pip_lock_identities_are_preserved(self):
+        expected = {"windows-cpu": "bd0336e125e8528e60530d79aa5974b4f919416d5912a3c2ef56de1fc9b8dfe8",
+                    "t4-fp16": "621d79c91cd6dc2af9c0e4f765b1430e71eae16bce8762d5ba13da5ca9bdb66f"}
+        for profile, digest in expected.items():
+            with self.subTest(profile=profile):
+                lock = environment.read_lock(ROOT / "docs/reference-environment.md", profile)
+                lock["packages"] = [p for p in lock["packages"] if p["name"] != "pip"]
+                self.assertEqual(environment.canonical_digest(lock), digest)
+
+    def test_reviewed_requirements_have_exact_lf_byte_identities(self):
+        expected = {"windows-cpu": (5808, "6d5d0181f67ce153858344697a369c976db32ffc8afe14e8172e2156775f1e30"),
+                    "t4-fp16": (11299, "98dc30285eaa277b03904f28825a5d15a56577999ef6a01c05bdb1572d5ec2da")}
+        bootstrap = (249, "3d561f19946b3f19e45ab6ddb34dc3de7a98dbf7a37973dccb5e794819295fb7")
+        for profile, full in expected.items():
+            lock = environment.read_lock(ROOT / "docs/reference-environment.md", profile)
+            for bootstrap_only, identity in ((False, full), (True, bootstrap)):
+                with self.subTest(profile=profile, bootstrap_only=bootstrap_only):
+                    data = environment.requirements_text(lock, bootstrap_only=bootstrap_only).encode("utf-8")
+                    self.assertNotIn(b"\r", data)
+                    self.assertTrue(data.endswith(b"\n"))
+                    prefix = b"--no-index\n--only-binary=:all:\n"
+                    if not bootstrap_only:
+                        prefix += b"--require-hashes\n"
+                    self.assertTrue(data.startswith(prefix))
+                    self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), identity)
+                    self.assertNotIn(b"pip-26.2.2", data)
+
+    def test_old_pip_installation_is_rejected_by_both_updated_locks(self):
+        for profile in ("windows-cpu", "t4-fp16"):
+            lock = environment.read_lock(ROOT / "docs/reference-environment.md", profile)
+            observed = observation_fixture(profile)
+            for field, column in (("packages", "version"), ("wheel_hashes", "sha256"),
+                                  ("wheel_origins", "url")):
+                observed[field] = {p["name"]: p[column] for p in lock["packages"]}
+            environment.validate_observation(lock, observed)
+            observed["packages"]["pip"] = "26.2.2"
+            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "version"):
+                environment.validate_observation(lock, observed)
+
+    def test_published_pip_receipt_rejections_precede_native_imports(self):
+        for profile in ("windows-cpu", "t4-fp16"):
+            lock = environment.read_lock(ROOT / "docs/reference-environment.md", profile)
+            for fault in ("missing-receipt", "local-origin", "missing-hash", "wrong-hash",
+                          "old-version", "missing-distribution", "unlocked-distribution"):
+                def distribution(name):
+                    row = next(p for p in lock["packages"] if p["name"] == name)
+                    receipt = {"url": row["url"], "archive_info": {"hashes": {"sha256": row["sha256"]}}}
+                    version = row["version"]
+                    if name == "pip":
+                        if fault == "missing-distribution":
+                            raise environment.importlib.metadata.PackageNotFoundError(name)
+                        if fault == "missing-receipt":
+                            return SimpleNamespace(version=version, read_text=lambda _: None)
+                        if fault == "local-origin":
+                            receipt["url"] = "file:///retained/pip-26.3-py3-none-any.whl"
+                        if fault == "missing-hash":
+                            receipt["archive_info"] = {}
+                        if fault == "wrong-hash":
+                            receipt["archive_info"]["hashes"]["sha256"] = "0" * 64
+                        if fault == "old-version":
+                            version = "26.2.2"
+                    return SimpleNamespace(version=version, read_text=lambda _: json.dumps(receipt))
+
+                original_import = builtins.__import__
+                native_imports = []
+
+                def block_native(name, *args, **kwargs):
+                    if name.split(".")[0] in ("torch", "transformers"):
+                        native_imports.append(name)
+                        raise AssertionError("invalid receipt reached native import")
+                    return original_import(name, *args, **kwargs)
+
+                records = [SimpleNamespace(metadata={"Name": p["name"]}) for p in lock["packages"]]
+                if fault == "unlocked-distribution":
+                    records.append(SimpleNamespace(metadata={"Name": "unreviewed-extra"}))
+                with self.subTest(profile=profile, fault=fault), \
+                        patch.object(environment.platform, "python_version", return_value=lock["python_version"]), \
+                        patch.object(environment.platform, "system", return_value=lock["system"]), \
+                        patch.object(environment.platform, "machine", return_value=lock["machine"]), \
+                        patch.object(environment.platform, "python_implementation", return_value=lock["implementation"]), \
+                        patch.object(environment.sys, "addaudithook"), \
+                        patch.object(environment.importlib.metadata, "distribution", side_effect=distribution), \
+                        patch.object(environment.importlib.metadata, "distributions", return_value=records), \
+                        patch("builtins.__import__", side_effect=block_native):
+                    if fault in ("missing-receipt", "missing-distribution"):
+                        expected_code = ("DEPENDENCY_CHECK_FAILED" if fault == "missing-receipt"
+                                         else "MISSING_DEPENDENCY")
+                        with self.assertRaises(environment.EnvironmentFailure) as caught:
+                            environment._inspect(lock)
+                        self.assertEqual(caught.exception.code, expected_code)
+                    else:
+                        reason = ("version mismatch" if fault == "old-version" else
+                                  "unlocked packages" if fault == "unlocked-distribution" else
+                                  "wheel hash or origin mismatch")
+                        with self.assertRaisesRegex(ValueError, reason):
+                            environment._inspect(lock)
+                self.assertEqual(native_imports, [])
+
     def test_unreviewed_interpreter_patch_is_rejected(self):
         for version in ("3.11.5", "3.11.17", "3.12.0", "3.11", None):
             lock = lock_fixture()

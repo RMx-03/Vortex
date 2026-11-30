@@ -24,8 +24,9 @@ are rejected.
 
 These are intended profiles, not execution support claims. The
 [environment contract](reference-environment.md) records complete dependency locks
-and verified Windows imports. Actual model loading, driver support and FP16
-execution remain NOT VERIFIED. No automatic device, dtype or backend selection is permitted.
+and historical Windows import evidence. Both profiles now select pip 26.3;
+that evidence does not qualify the updated Windows profile. Actual model loading,
+driver support and FP16 execution remain NOT VERIFIED. No automatic device, dtype or backend selection is permitted.
 BF16 and other devices require separately reviewed profiles.
 
 The prompt limit counts tokens **after** chat templating. Integer limits are
@@ -668,11 +669,24 @@ loader, generator, schema-1 validator, immutable environment lock and comparator
 Default discovery is CPU-safe; real execution requires separately approved Linux
 T4/FP16/eager controls, a clean reviewed commit containing the harness, actual
 driver/security/resource verification and exact Python/uv executable identities.
-Linux bootstrap pins uv 0.13.8 and the exact Python 3.11.18 standalone build
-20261026. Archive provenance, measured executable hashes, and installed wheel
-receipts must be verified separately on the approved host. Primary and replay
-bind to the same source-specific execution approval. Linux CUDA and pretrained
-execution remain NOT VERIFIED.
+Linux bootstrap conditionally pins uv 0.13.10 and pip 26.3 while preserving
+the exact Python 3.11.18 standalone build 20261026; managed build substitution
+is forbidden. The uv ZIP advisory patched-field/prose contradiction remains an
+execution gate despite the reviewed tagged source fix. Actual replacement
+archive bytes, signed provenance, measured executable, exclusive common CA and
+native-client trust/receipt tests remain NOT VERIFIED. Historical uv 0.13.8
+evidence does not qualify this candidate.
+
+The [environment procedure](reference-environment.md#linux-cloud-bootstrap-blocked-pending-verification)
+requires independent complete archive retention/readback before native online
+installation from the same original HTTPS URL with the same enforced hash.
+Option 2 adds a separately budgeted transfer and establishes digest equivalence,
+not one transaction or consumption of the retained copy. Genuine PEP 610 URL/hash
+receipts remain mandatory at final Stage B/C gates; a hashless Stage A uv receipt
+is bootstrap evidence only. Acquisition, installation, final receipts and later
+golden approval are separate. Primary and replay bind to the same source-specific
+execution approval. Stage A and cloud/GPU execution remain BLOCKED; Linux CUDA,
+pretrained execution and human golden approval remain NOT VERIFIED.
 
 Before native work, supervised workers verify that Python honored
 `PYTHONHASHSEED=0`, with no user-site imports, safe import-path handling and

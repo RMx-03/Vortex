@@ -42,10 +42,10 @@ from compare_reference import compare_reference
 
 LIMIT = 1_048_576
 TOTAL_LIMIT = 32 * LIMIT
-UV_VERSION = "0.13.8"
+UV_VERSION = "0.13.10"
 UV_RELEASE = f"https://github.com/astral-sh/uv/releases/tag/{UV_VERSION}"
 # Expected digest of the official Linux x86-64 GNU release archive.
-UV_ARCHIVE_SHA256 = "5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91"
+UV_ARCHIVE_SHA256 = "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
 _EARLY_CONTROLS = {"CUDA_VISIBLE_DEVICES": "0", "PYTHONHASHSEED": "0",
     "CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONUNBUFFERED": "1"}
 _OPERATOR_ENVIRONMENT = {"PATH", "LANG", "LC_ALL", "VORTEX_GPU_EXECUTE", "VORTEX_GPU_PROFILE",
@@ -1607,14 +1607,24 @@ def _profile_fixture():
         "remaining_free_seconds": 5400, "tools": {"python_archive_sha256":
             "17c4978a36c496dc53c08899ef8dad1ad2734f6325f08d6033a1e66419e0af26",
             "python_executable_sha256": "1" * 64, "python_sys_version": "synthetic Python",
-            "uv_archive_sha256": "5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91",
+            "uv_archive_sha256": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
             "uv_executable_sha256": "3" * 64,
-            "uv_version": "0.13.8", "uv_identity_reviewed": True,
-            "uv_release": "https://github.com/astral-sh/uv/releases/tag/0.13.8"}}
+            "uv_version": "0.13.10", "uv_identity_reviewed": True,
+            "uv_release": "https://github.com/astral-sh/uv/releases/tag/0.13.10"}}
     return lock, report, hardware, approval
 
 
 class ToolApprovalTests(unittest.TestCase):
+    def test_superseded_and_future_uv_approvals_are_rejected(self):
+        for version in ("0.13.8", "0.13.11", "99.0.0", "0.13.10+local"):
+            approval = _profile_fixture()[3]
+            approval["tools"].update(uv_version=version,
+                uv_release=f"https://github.com/astral-sh/uv/releases/tag/{version}")
+            if version == "0.13.8":
+                approval["tools"]["uv_archive_sha256"] = "5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91"
+            with self.subTest(version=version), self.assertRaisesRegex(Blocked, "^TOOL_IDENTITY_BLOCKED$"):
+                validate_approval(approval, approval["source_sha"])
+
     def test_exact_reviewed_uv_release_is_accepted(self):
         approval = _profile_fixture()[3]
         validate_approval(approval, approval["source_sha"])
