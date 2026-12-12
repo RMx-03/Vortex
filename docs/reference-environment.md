@@ -120,20 +120,26 @@ for 3.11.18. The new client catalog is not an approved build selector. Pass the
 verified absolute Python path and disable managed downloads.
 
 The conditional Linux control-tool candidate is
-[uv 0.13.10](https://github.com/astral-sh/uv/releases/tag/0.13.10),
-asset `uv-x86_64-unknown-linux-gnu.tar.gz`, with metadata-advertised archive SHA-256
-`bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c`.
+[uv 0.13.11](https://github.com/astral-sh/uv/releases/tag/0.13.11),
+with the official [Linux archive](https://github.com/astral-sh/uv/releases/download/0.13.11/uv-x86_64-unknown-linux-gnu.tar.gz)
+`uv-x86_64-unknown-linux-gnu.tar.gz` (17,189,222 advertised bytes) and
+metadata-advertised archive SHA-256
+`302504ac093f11a479d0618c2ebacd08ebeae16eb396b95a306a303a1a5ae6e3`.
 The [ZIP advisory](https://github.com/astral-sh/uv/security/advisories/GHSA-vjvj-3m3f-fgmm)
-prose recommends 0.13.10, while its patched-version field says `>0.13.10`. The
-[tagged fix](https://github.com/astral-sh/uv/pull/23332) supports conditional
-source-level selection; this metadata contradiction remains an execution gate.
-Require maintainer clarification or an explicitly accepted independent
-source-to-signed-artifact containment review and actual malformed-wheel negatives.
-Verify the archive bytes and signed provenance independently before extraction.
-Hash the resolved uv executable before invoking it and bind the measured hash
-to the source-specific execution approval. Actual candidate archive bytes, signed
-provenance, executable hash and on-host compatibility are **NOT VERIFIED**.
-Historical uv 0.13.8 qualification does not qualify this replacement.
+prose recommends 0.13.10, while its patched-version field says `>0.13.10`.
+Version 0.13.11 satisfies that patched range unambiguously; this does not resolve
+the historical metadata contradiction or establish artifact authenticity.
+The approval contract rejects 0.13.10 and all other unapproved versions.
+
+Verify the actual archive bytes and signed source/build/release provenance
+independently before extraction. Hash the resolved uv executable before invoking
+it and bind the measured hash to the source-specific execution approval.
+Actual 0.13.11 archive bytes, signed provenance, executable hash, native
+compatibility and malformed-wheel regression behavior are **NOT VERIFIED**.
+Advisory-range compliance does not qualify runtime behavior or authorize execution.
+Historical uv 0.13.10 passive artifact/provenance evidence applies only to those
+original bytes; it does not qualify 0.13.11. Historical uv 0.13.8 qualification
+likewise does not qualify this replacement.
 
 The commands below apply only to a separately authorized host after those
 checks and review of the effective Python libraries and installer TLS paths.

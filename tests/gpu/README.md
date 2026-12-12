@@ -41,24 +41,24 @@ FP16/eager. Driver compatibility floor 560.35.05 is separate from security
 clearance. A current execution-specific security review must approve the actual
 driver and pinned dependency paths before native imports. No automatic upgrades.
 
-**Conditional uv 0.13.10 integrity remains a blocking prerequisite.** Independently
-verify the official Linux archive's bytes and signed provenance before extraction.
-Verify the resolved uv executable hash before use. The harness enforces the
-expected archive digest in the approval and checks the resolved executable
-against the independently measured hash. The operator verifies archive
-provenance separately. Use the exact verified Python 20261026 executable and
-offline venv procedure in the locked environment instructions. The managed uv
-catalog can otherwise select a different build of Python 3.11.18. On-host tool
-and setup verification remain pending. The candidate archive, signed provenance
-and measured executable are **NOT VERIFIED**; historical uv 0.13.8 evidence
-does not qualify this replacement.
+**Conditional uv 0.13.11 integrity remains a blocking prerequisite.** Independently
+verify the official Linux archive's bytes and signed source/build/release
+provenance before extraction. Verify the resolved uv executable hash before use.
+The harness enforces the expected archive digest in the approval and checks the
+resolved executable against the independently measured hash. The operator
+verifies archive provenance separately. Use the exact verified Python 20261026
+executable and offline venv procedure in the locked environment instructions.
+The managed uv catalog can otherwise select a different build of Python 3.11.18.
+Actual 0.13.11 archive bytes, signed provenance, measured executable, on-host
+compatibility and malformed-wheel regression behavior are **NOT VERIFIED**.
+Historical uv 0.13.10 passive artifact/provenance evidence remains evidence for
+its original bytes only; neither it nor uv 0.13.8 qualification qualifies 0.13.11.
 
 The [ZIP advisory](https://github.com/astral-sh/uv/security/advisories/GHSA-vjvj-3m3f-fgmm)
-prose recommends 0.13.10, while its patched field says `>0.13.10`. Tagged source
-contains the reviewed fix, supporting conditional selection only. Execution
-requires maintainer clarification or an explicitly accepted independent
-source-to-signed-artifact containment review and actual malformed-wheel negatives.
-The discrepancy remains a gate; a matching version string does not resolve it.
+prose recommends 0.13.10, while its patched field says `>0.13.10`. Version 0.13.11
+unambiguously satisfies the patched range; the historical contradiction remains.
+Advisory-range compliance does not establish artifact authenticity, native safety
+or execution authorization. Superseded and unapproved releases are rejected.
 
 Both profiles now pin pip 26.3. Use the exact LF requirements identities in the
 locked environment instructions. Before native installation, independently
@@ -108,14 +108,14 @@ schema extension. It has exactly these fields:
 - `security_reviewed: true`, exact `driver_version`, `reviewed_utc` in UTC within
   the preceding 24 hours, and integer `remaining_free_seconds` from 1 to 5400.
 - `tools`, containing exactly `python_archive_sha256`,
-  `python_executable_sha256`, `python_sys_version`, `uv_version: "0.13.10"`,
+  `python_executable_sha256`, `python_sys_version`, `uv_version: "0.13.11"`,
   `uv_archive_sha256`, `uv_executable_sha256`, `uv_identity_reviewed: true`, and
-  `uv_release: "https://github.com/astral-sh/uv/releases/tag/0.13.10"`.
+  `uv_release: "https://github.com/astral-sh/uv/releases/tag/0.13.11"`.
 
 The approved Python archive SHA256 is
 `17c4978a36c496dc53c08899ef8dad1ad2734f6325f08d6033a1e66419e0af26`.
 The required Linux uv archive SHA256 is
-`bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c`.
+`302504ac093f11a479d0618c2ebacd08ebeae16eb396b95a306a303a1a5ae6e3`.
 Both executable hashes must come from the separate identity review. Symlinked
 venv interpreters are checked against their resolved regular executable. Use
 one approval for primary and replay, bound to the new reviewed source SHA and
