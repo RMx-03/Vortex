@@ -1,6 +1,6 @@
 # KV memory — planned progression
 
-**Planned, not implemented.** Vortex has no KV allocator, tensor pool, prefix cache or paged-attention implementation yet. CPU bookkeeping will be verified separately from real GPU storage and attention. See [architecture and lifecycle](architecture.md) and [admission/scheduling](scheduler.md).
+**Planned, except for a diagnostic of the model-owned cache.** Vortex has no KV allocator, tensor pool, prefix cache or paged-attention implementation yet. CPU bookkeeping will be verified separately from real GPU storage and attention. See [architecture and lifecycle](architecture.md) and [admission/scheduling](scheduler.md).
 
 ## Evolution and proof boundaries
 
@@ -14,6 +14,21 @@
 | F | Stretch eviction/offload experiments | Explicit progress policy, transfer/device-lifetime safety and recovery evidence. Outside the initial baseline. |
 
 The exact adapter, tensor layout and attention mechanism are undecided. `past_key_values` is a model/library interface, not a guarantee of a legacy tuple format. Its shape and update behavior must be checked against the versions selected for the experiment. A simulated allocator is not a paged-attention kernel, and a block table does not make an unmodified model forward understand arbitrary pages.
+
+## Inspecting the model-owned cache
+
+Stage A has a bounded diagnostic, [`inspect_prefill_decode`](reference-baseline.md#bounded-prefill-and-decode-cache-inspection). It runs one prefill and one decode forward on the pinned reference model and records the shape, positions, dtype, device and payload size of the native `DynamicCache`. Its contract is tested with CPU doubles. Real pretrained and CUDA results are **NOT VERIFIED**.
+
+In Transformers 4.53.3 this cache exposes `key_cache` and `value_cache` lists with one tensor per layer. Later versions use a different layer interface, so recheck the adapter before changing the pin. Each K or V tensor has shape `[batch, kv_heads, positions, head_dim]`. The pinned model sets `head_dim=128` explicitly, while `hidden_size / attention_heads` would give 64.
+
+With 28 layers and 8 KV heads, the [capacity model](#capacity-model) gives the following payload:
+
+```text
+2 * 28 * 8 * 128 * 2 bytes = 114,688 bytes = 112 KiB per position in FP16
+576 positions (512 prompt + 64 new) = 63 MiB upper bound
+```
+
+FP32 doubles both values. They count K/V elements only and are arithmetic, not a measurement of GPU memory.
 
 ## Capacity model
 

@@ -264,7 +264,7 @@ Synchronization and measurements are not implemented here. After timing,
 materialization checks integer `[1,P+g]` output, exact prompt prefix, vocabulary
 membership and `1 <= g <= G`, then extracts `sequence_ids[P:]`. Prompt IDs are
 never counted as output. The returned cache must be that request's `DynamicCache`
-with observed sequence length `P+g-1`; full per-layer cache inspection is separate.
+with observed sequence length `P+g-1`; [per-layer inspection](#bounded-prefill-and-decode-cache-inspection) is separate.
 
 Both terminal EOS IDs remain in `generated_ids`. Tokens after an EOS and short
 non-EOS output are rejected. EOS wins when it coincides with G, while
@@ -338,6 +338,70 @@ flowchart TD
     V -->|invalid| F[Sanitized incomplete failure]
     H -->|execution failure| F
     M -->|malformed output| F
+```
+
+## Bounded prefill and decode cache inspection
+
+`vortex.executor.cache_inspection` checks the cache owned by the reference model
+with exactly two forward calls. It has no loop, sampler or Vortex-owned storage:
+
+```python
+inspect_prefill_decode(loaded, prompt, *, decode_token_id) -> CacheInspection
+```
+
+Pass the first reference output ID as `decode_token_id`. Inputs, the model profile
+and the locked environment go through the same checks as generation.
+
+| Forward | Input IDs | `cache_position` | `position_ids` | Attention mask | K and V in each layer |
+| --- | --- | --- | --- | --- | --- |
+| Prefill | `[1,P]` | `0..P-1` | `[1,P]` | `[1,P]` | `[1,8,P,128]` |
+| Decode | `[1,1]` | `P` | `[1,1]` | `[1,P+1]` | `[1,8,P+1,128]` |
+
+IDs, masks and positions are int64 on the selected device. Both calls use
+`logits_to_keep=1`, because a full-position projection can round differently and
+change an argmax. Logits must be finite `[1,1,V]`. All 28 K tensors and all 28 V
+tensors must match the expected shape, dtype and device.
+
+The result holds two `CacheSnapshot` records and the token ID that each forward
+predicted. Each snapshot is copied to Python scalars before the next forward, since
+the native cache may grow in place. No tensor or cache value is returned, and the
+cache reference is dropped on success and failure.
+
+`teacher_forced` is true when the decode forward does not continue the prefill
+legally: the prediction was one of the two EOS IDs, or it differs from
+`decode_token_id`. When it is false, compare `predicted_first_id` and
+`predicted_second_id` with the first two reference output IDs.
+
+Failures raise `ReferenceGenerationError` with the codes listed for generation.
+`INVALID_OUTPUT` covers an unexpected cache or logits contract. Do not call the
+probe inside a timed interval, because reading predictions synchronizes the device.
+
+`tests/integration/test_cache_inspection.py` is opt-in with
+`VORTEX_CACHE_INSPECTION_API=1` in the locked CPU environment. It runs a tiny
+random-weight Qwen3 and compares the probe with `generate`. This checks the
+pinned cache API and says nothing about pretrained parity.
+
+`tests/gpu/test_reference_cache.py` is opt-in with `VORTEX_GPU_CACHE_PROBE=1`. It
+also needs every control in the [GPU harness guide](../tests/gpu/README.md) and the
+asset cache from an earlier parity capture. Run it alone:
+
+```sh
+python -B -m unittest discover -s tests/gpu -p "test_reference_cache.py" -v
+```
+
+Continuous integration runs CPU doubles only and confirms that both opt-in tests
+skip. The tiny native model, pretrained shapes, FP16 on CUDA and token agreement
+remain **NOT VERIFIED**.
+
+```mermaid
+flowchart LR
+    P["Prompt IDs, positions 0 to P-1"] --> F1[Prefill forward]
+    F1 --> S1["Snapshot: P cached positions"]
+    F1 --> Y1["Predicts y1, not yet cached"]
+    Y1 --> F2["Decode forward: y1 at position P"]
+    F2 --> S2["Snapshot: P+1 cached positions"]
+    F2 --> Y2[Predicts y2]
+    S2 --> D[Drop the cache]
 ```
 
 ## Offline token comparison
