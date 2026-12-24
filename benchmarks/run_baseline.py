@@ -1,31 +1,43 @@
 #!/usr/bin/env python3
 """Emit schema-1 reference drafts; explicitly opt in to execution on an authorized host.
 
-This is an untimed single-request HF reference CLI, not a performance benchmark,
-golden qualifier, export service or custom Vortex decoding engine.
+This is a sequential single-request HF reference CLI, untimed unless --measure is
+given. It is not a golden qualifier, system comparison, export service or custom
+Vortex decoding engine.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, timezone
+import gc
 import json
 import os
 from pathlib import Path
 import random
 import re
 import sys
+import time
 from uuid import uuid4
+import weakref
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from vortex.executor.reference_config import MODEL_ID, REVISION, ReferenceConfig
-from vortex.executor.reference_generation import ReferenceGenerationError, generate_reference
+from vortex.executor.reference_generation import (
+    GenerationResult, ReferenceGenerationError, generate_raw_reference, generate_reference,
+    materialize_generation,
+)
 from vortex.executor.reference_loading import (
-    SYNTHETIC_PROMPTS, LoadedReference, ReferenceLoadingError, load_reference, prepare_prompt,
+    SYNTHETIC_PROMPTS, LoadedReference, PreparedPrompt, ReferenceLoadingError, load_reference, prepare_prompt,
 )
 from vortex.executor.reference_manifest import _generation, canonical_digest, validate_manifest
+from vortex.metrics.baseline_measurement import (
+    MEASURED_TRIALS, WARMUP_TRIALS, MeasurementError, TrialMeasurement, count_useful_tokens,
+    measure_generation, summarize_trials,
+)
 
 
 def read_workloads() -> list[dict[str, object]]:
@@ -106,10 +118,20 @@ def _draft(config: ReferenceConfig, source: str, dirty: bool, patch: str | None,
         outputs=None, complete=False, outcome="configured")
 
 
+def _incomplete(outcome: str) -> dict[str, object]:
+    return {"complete": False, "outcome": outcome, "outputs": None, "numerical": None,
+            "comparison_key_sha256": None}
+
+
 def _execute(record: dict[str, object], loaded: LoadedReference, messages: list[dict[str, str]],
              config: ReferenceConfig, determinism: dict[str, object]) -> None:
     prompt = prepare_prompt(loaded, messages, config)
     result = generate_reference(loaded, prompt, config)
+    _complete(record, loaded, messages, prompt, result, determinism)
+
+
+def _complete(record: dict[str, object], loaded: LoadedReference, messages: list[dict[str, str]],
+              prompt: PreparedPrompt, result: GenerationResult, determinism: dict[str, object]) -> None:
     numerical = {"assets": dict(loaded.assets), "prompt": {"messages": messages,
         "messages_sha256": prompt.messages_sha256, "rendered_prompt": prompt.rendered_prompt,
         "rendered_sha256": prompt.rendered_sha256, "input_ids": list(prompt.prompt_token_ids)},
@@ -130,13 +152,98 @@ def _emit(record: dict[str, object]) -> None:
     print(json.dumps(record, sort_keys=True, ensure_ascii=True, allow_nan=False))
 
 
+def _failure(error: BaseException) -> tuple[str, str, int]:
+    """Map an escaped error to its finite code, manifest outcome and exit status."""
+    if isinstance(error, KeyboardInterrupt):
+        return "INTERRUPTED", "interrupted", 130
+    if isinstance(error, (ReferenceLoadingError, ReferenceGenerationError, MeasurementError)):
+        return error.code, "failed", 3
+    # Native/import/determinism failures have no closed exception hierarchy.
+    # Preserve failure evidence without exposing backend diagnostics.
+    return "REQUEST_FAILED", "failed", 3
+
+
+def _device_memory(loaded: LoadedReference) -> dict[str, int] | None:
+    """Device-wide free/total bytes, unlike the per-process allocator counters."""
+    if loaded.device == "cpu":
+        return None
+    free, total = loaded._torch.cuda.mem_get_info(loaded.device)
+    return {"free_bytes": free, "total_bytes": total}
+
+
+def _measure_trial(loaded: LoadedReference, prompt: PreparedPrompt,
+                   config: ReferenceConfig) -> tuple[TrialMeasurement, GenerationResult]:
+    raw, timing = measure_generation(lambda: generate_raw_reference(loaded, prompt, config),
+                                     device=loaded.device, clock=time.perf_counter)
+    cache = weakref.ref(raw.past_key_values)
+    try:
+        result = materialize_generation(raw, loaded, prompt, config)
+    finally:
+        del raw
+    gc.collect()
+    if cache() is not None:
+        raise MeasurementError("RETAINED_CACHE")
+    useful = count_useful_tokens(result.generated_ids, loaded.eos_token_ids)
+    return TrialMeasurement("success", timing, len(result.generated_ids), useful), result
+
+
+def _measure_workload(workload: dict[str, object], loaded: LoadedReference, config: ReferenceConfig,
+                      determinism: dict[str, object], draft: Callable[[], dict[str, object]]) -> None:
+    """Run fixed warmups, then measured trials; print each attempt, then a summary.
+
+    The first failure ends the series and is re-raised after its own record and the
+    summary. Nothing is retried, since a CUDA fault may invalidate the session.
+    draft returns a new incomplete schema-1 manifest for each attempt.
+    """
+    def emit(kind: str, **fields: object) -> None:
+        print(json.dumps({"measurement_schema_version": 1, "kind": kind, "workload": workload["id"],
+                          **fields}, sort_keys=True, ensure_ascii=True, allow_nan=False), flush=True)
+
+    measured: list[TrialMeasurement] = []
+    prompt = expected = failure = None
+    schedule = [("warmup", index + 1) for index in range(WARMUP_TRIALS)]
+    schedule += [("measured", index + 1) for index in range(MEASURED_TRIALS)]
+    for phase, index in schedule:
+        record, memory, code = draft(), None, None
+        try:
+            if prompt is None:
+                prompt = prepare_prompt(loaded, workload["messages"], config)
+            memory = _device_memory(loaded)
+            trial, result = _measure_trial(loaded, prompt, config)
+            if expected is None:
+                expected = result.generated_ids
+            if result.generated_ids != expected:
+                raise MeasurementError("OUTPUT_MISMATCH")
+            _complete(record, loaded, workload["messages"], prompt, result, determinism)
+        except (KeyboardInterrupt, Exception) as error:
+            failure = error
+            code, status, _ = _failure(error)
+            trial = TrialMeasurement(status)
+            record.update(_incomplete(status))
+        validate_manifest(record)
+        if phase == "measured":
+            measured.append(trial)
+        emit("trial", phase=phase, index=index, error_code=code, device_memory_before=memory,
+             measurement=trial.as_record(), manifest=record)
+        if failure is not None:
+            break
+    emit("summary", session_id=record["provenance"]["session_id"], **summarize_trials(measured, code))
+    if failure is not None:
+        try:
+            raise failure
+        finally:
+            failure = None  # Its traceback holds this frame; break that cycle.
+
+
 def main(argv: list[str] | None = None) -> int:
     """Print one schema-valid JSON line per request; diagnostics use finite codes.
 
     Exit 0: configured drafts or successful adapter requests; 2: invalid preflight;
     3: failed request; 130: interruption. Success never implies GPU qualification.
     Stdout may contain synthetic prompt/output evidence: keep captures outside Git.
-    No destination files, measurements or golden comparisons are implemented here.
+    With --measure, lines are instead one record per trial, embedding its manifest,
+    and one summary per workload. A failure before the first trial still prints the
+    plain incomplete manifest. No destination files or golden comparisons exist here.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("windows-cpu", "t4-fp16"), required=True)
@@ -147,8 +254,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-new-tokens", type=int, default=32)
     parser.add_argument("--offline", action="store_true", help="Never acquire missing assets")
     parser.add_argument("--execute", action="store_true", help="Load/generate only on a separately authorized host")
+    parser.add_argument("--measure", action="store_true",
+        help="With --execute: time two warmups and five measured trials per workload")
     args = parser.parse_args(argv)
     try:
+        if args.measure and not args.execute:
+            raise ValueError("measurement requires execution")
         if (re.fullmatch(r"[0-9a-f]{40}", args.source_sha) is None
                 or (args.dirty and (args.patch_sha256 is None
                     or re.fullmatch(r"[0-9a-f]{64}", args.patch_sha256) is None))
@@ -176,21 +287,20 @@ def main(argv: list[str] | None = None) -> int:
                 if loaded is None:
                     loaded = load_reference(config, offline=args.offline)
                     determinism = configure_determinism(loaded)
+                if args.measure:
+                    record = None  # Each trial now owns and prints its own manifest.
+                    _measure_workload(workload, loaded, config, determinism, lambda: _draft(
+                        config, args.source_sha, args.dirty, args.patch_sha256, session))
+                    continue
                 _execute(record, loaded, workload["messages"], config, determinism)
             _emit(record)
         return 0
-    except KeyboardInterrupt:
-        code, status, exit_code = "INTERRUPTED", "interrupted", 130
-    except (ReferenceLoadingError, ReferenceGenerationError) as error:
-        code, status, exit_code = error.code, "failed", 3
-    except Exception:
-        # Native/import/determinism failures have no closed exception hierarchy.
-        # Preserve failure evidence without exposing backend diagnostics.
-        code, status, exit_code = "REQUEST_FAILED", "failed", 3
+    except (KeyboardInterrupt, Exception) as error:
+        code, status, exit_code = _failure(error)
     finally:
         loaded = None
     if record is not None:
-        record.update(complete=False, outcome=status, outputs=None, numerical=None, comparison_key_sha256=None)
+        record.update(_incomplete(status))
         _emit(record)
     print(json.dumps({"error_code": code, "complete": False}), file=sys.stderr)
     return exit_code
