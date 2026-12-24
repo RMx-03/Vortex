@@ -47,13 +47,9 @@ class Logits:
         self.shape, self.finite = (1, 1, 151936), True
 
     def __getitem__(self, index):
-        return self
-
-    def float(self):
-        return self
-
-    def argmax(self, dim):
-        return self.token
+        # Only the last position, cast to float32, exposes a prediction.
+        assert index == (slice(None), -1, slice(None))
+        return SimpleNamespace(float=lambda: SimpleNamespace(argmax=lambda dim: self.token))
 
 
 class KeyValue:
@@ -80,14 +76,16 @@ class Model:
 
     training = False
 
-    def __init__(self, tokens, device, dtype):
-        self.tokens, self.device, self.dtype = tokens, device, dtype
+    def __init__(self, boundary, tokens, device, dtype):
+        self.boundary, self.tokens, self.device, self.dtype = boundary, tokens, device, dtype
         self.config = SimpleNamespace(model_type="qwen3", vocab_size=151936, _attn_implementation="eager",
             hidden_size=1024, num_hidden_layers=28, num_attention_heads=16, num_key_value_heads=8, head_dim=128)
         self.calls = []
         self.corrupt = lambda call, output: output
 
     def __call__(self, **kwargs):
+        if not self.boundary.active:
+            raise AssertionError("model called outside inference mode")
         self.calls.append(kwargs)
         cache = kwargs["past_key_values"]
         shape = (1, 8, kwargs["cache_position"].values[-1] + 1, 128)
@@ -112,7 +110,7 @@ class CacheInspectionTests(unittest.TestCase):
     def use(self, profile, tokens=(21, 22)):
         device, dtype = PROFILES[profile]
         base = fixtures.Boundary()
-        self.model = Model(tokens, device, dtype)
+        self.model = Model(base, tokens, device, dtype)
         self.loaded = replace(base.loaded, model=self.model, device=device, dtype=dtype, _torch=Torch(),
             config=ReferenceConfig(MODEL_ID, REVISION, REVISION, profile, device, dtype),
             environment=dict(base.loaded.environment, profile_id=profile))
@@ -269,6 +267,20 @@ class CacheInspectionTests(unittest.TestCase):
             error.__traceback__ = None
             gc.collect()
             self.assertIsNone(refs[0]())
+
+    def test_completed_probe_releases_cache_while_result_is_held(self):
+        refs = []
+
+        def observe(call, output):
+            refs.append(weakref.ref(output.past_key_values))
+            return output
+        self.model.corrupt = observe
+        result = self.inspect()
+        self.model.calls.clear()  # Remove only this double's intentional ownership.
+        gc.collect()
+        self.assertEqual(result.decode.sequence_length, 4)
+        self.assertEqual([ref() for ref in refs], [None, None])
+        self.assertFalse(self.model.boundary.active)
 
     def test_native_probes_skip_without_explicit_opt_in(self):
         environment = {key: value for key, value in os.environ.items() if not key.startswith("VORTEX_")}

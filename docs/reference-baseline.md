@@ -369,8 +369,9 @@ cache reference is dropped on success and failure.
 
 `teacher_forced` is true when the decode forward does not continue the prefill
 legally: the prediction was one of the two EOS IDs, or it differs from
-`decode_token_id`. When it is false, compare `predicted_first_id` and
-`predicted_second_id` with the first two reference output IDs.
+`decode_token_id`. When it is false, compare `predicted_first_id` with the first
+reference output ID. Compare `predicted_second_id` with the second only when the
+reference emitted two, since a one-token limit produces no second ID.
 
 Failures raise `ReferenceGenerationError` with the codes listed for generation.
 `INVALID_OUTPUT` covers an unexpected cache or logits contract. Do not call the
@@ -382,8 +383,10 @@ random-weight Qwen3 and compares the probe with `generate`. This checks the
 pinned cache API and says nothing about pretrained parity.
 
 `tests/gpu/test_reference_cache.py` is opt-in with `VORTEX_GPU_CACHE_PROBE=1`. It
-also needs every control in the [GPU harness guide](../tests/gpu/README.md) and the
-asset cache from an earlier parity capture. Run it alone:
+also needs the controls in the [GPU harness guide](../tests/gpu/README.md), with one
+exception: point `VORTEX_GPU_CACHE` at the populated asset cache from an earlier
+parity capture. The capture itself still needs a fresh, nonexistent directory. Run
+the probe alone:
 
 ```sh
 python -B -m unittest discover -s tests/gpu -p "test_reference_cache.py" -v

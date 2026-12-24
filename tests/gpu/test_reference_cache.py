@@ -16,6 +16,7 @@ class GPUCacheProbeTests(unittest.TestCase):
                          "NOT VERIFIED: GPU cache probe requires explicit approved Linux execution controls")
     def test_pretrained_prefill_and_decode_cache(self):
         paths, approval = harness.checked_controls(os.environ)
+        harness.require_worker_path(os.environ)
         # Hub paths are read once at import, so select them before native preflight.
         os.environ.update(HF_HOME=str(paths["cache"] / "home"), HF_HUB_CACHE=str(paths["cache"] / "hub"),
             HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1",
