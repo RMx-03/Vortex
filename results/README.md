@@ -10,7 +10,7 @@ Publishing benchmark data later requires a separate approved change that names i
 
 ## Retain raw evidence privately
 
-Keep per-request events, synthetic prompt/output parity records, run manifests, errors and profiler traces in operator-controlled private storage **outside the public checkout**. Record hashes and completion/incomplete status and verify exported files can be reopened before the notebook session ends. Ignored local `results/` scratch is not a backup or confidentiality guarantee. Avoid full environment-variable dumps and credentials even in retained bundles; capture only required metadata. Follow [reproducibility and retention](../docs/reproducibility.md).
+Keep per-request events, synthetic prompt/output parity records, run manifests, errors and profiler traces in operator-controlled private storage **outside the public checkout**. Record hashes and completion/incomplete status and verify exported files can be reopened before the notebook session ends. For measured reference trials, `scripts/export_reference_run.py` does this. It refuses a destination inside this checkout, so a bundle never lands here; see the [free GPU workflow](../docs/reference-gpu-workflow.md). Ignored local `results/` scratch is not a backup or confidentiality guarantee. Avoid full environment-variable dumps and credentials even in retained bundles; capture only required metadata. Follow [reproducibility and retention](../docs/reproducibility.md).
 
 ## Prepare a public evidence candidate
 

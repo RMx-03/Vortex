@@ -1,1 +1,1 @@
-"""Reserved for the future metrics subsystem (not implemented)."""
+"""Reference baseline measurement; runtime metrics are not implemented."""

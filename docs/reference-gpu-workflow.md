@@ -1,0 +1,279 @@
+# Reference run on a free GPU session
+
+This runbook takes the pinned [reference baseline](reference-baseline.md) from a free
+Colab or private Kaggle session to a verified private copy of its evidence.
+
+**Status: BLOCKED at step 3. Nobody has run this procedure on a GPU.** The Linux
+environment bootstrap still needs the security evidence and approvals listed in the
+[environment contract](reference-environment.md#linux-cloud-bootstrap-blocked-pending-verification)
+and the [GPU harness guide](../tests/gpu/README.md#prerequisites-for-a-separately-authorized-experiment).
+Steps 4 to 7 depend on step 3. No measurement exists.
+
+```mermaid
+flowchart TD
+    A[1. Check the free session] -->|suitable T4| B[2. Check out the reviewed source SHA]
+    B --> C["3. Build the locked environment (BLOCKED)"]
+    C --> D[4. Capture and compare reference tokens]
+    D --> E[5. Run timed trials]
+    E --> F[6. Export a checksummed private bundle]
+    F --> G[7. Download the copy and verify it]
+    A -->|no suitable GPU| X[Defer]
+    C -->|gate not met| X
+    D -->|mismatch or failure| Y[Keep incomplete evidence and stop]
+    E -->|failure| F
+    F -->|incomplete| Y
+    G -->|mismatch, download again| G
+```
+
+## Limits
+
+- Use only a GPU that the provider offers free of charge in an interactive session. If none
+  is available, defer. Never switch to a paid runtime.
+- Quotas, session length and GPU type can change. Check what the session supplies.
+- Grant no new account permissions. Do not mount Drive, add a provider secret or sign in to
+  Hugging Face. The pinned model is public.
+- Use one GPU, even when the session offers two.
+- Keep the notebook and its output private. Clear all output before you share a notebook.
+
+## Settings
+
+Run steps 2 to 6 in `%%bash` cells. Each cell starts a new shell, so begin each one with
+this block. Replace the two placeholders with the reviewed values. Do not calculate the
+approval digest from the file in the session, because the digest exists to check that file.
+
+```sh
+set -euo pipefail
+unset PYTHONPATH PYTHONHOME LD_PRELOAD  # The provider can preset these.
+WORK=/content  # On Kaggle: /kaggle/working
+SOURCE_SHA=REPLACE_WITH_REVIEWED_40_CHARACTER_SHA
+APPROVAL_SHA256=REPLACE_WITH_REVIEWED_APPROVAL_SHA256
+SRC=/tmp/vortex-source
+RUN="$WORK/vortex-runs"
+BASE=/tmp/vortex-environment
+PYTHON="$BASE/t4-fp16/bin/python"
+export CUDA_VISIBLE_DEVICES=0 PYTHONHASHSEED=0 CUBLAS_WORKSPACE_CONFIG=:4096:8 PYTHONUNBUFFERED=1
+export VORTEX_GPU_PROFILE=t4-fp16 VORTEX_GPU_SOURCE_SHA="$SOURCE_SHA"
+export VORTEX_GPU_PRIVATE_ROOT="$RUN/private" VORTEX_GPU_CACHE=/tmp/vortex-assets
+export VORTEX_GPU_UV="$BASE/uv"
+export VORTEX_GPU_APPROVAL="$RUN/approval.json" VORTEX_GPU_APPROVAL_SHA256="$APPROVAL_SHA256"
+```
+
+`BASE` and `VORTEX_GPU_UV` must name the environment directory and the approved uv executable
+from step 3. Source, environment and model assets stay in `/tmp`, so they do not mix with
+the evidence under `RUN`.
+
+## 1. Check the free session
+
+Select a free GPU in the provider's own settings. The
+[Colab](../notebooks/colab/00_gpu_check.ipynb) and
+[Kaggle](../notebooks/kaggle/00_gpu_check.ipynb) notebooks print what PyTorch can see. This
+command prints the values that the harness checks later:
+
+```sh
+nvidia-smi --id=0 --query-gpu=name,driver_version,memory.total,memory.free --format=csv,noheader
+grep MemAvailable /proc/meminfo
+df -h /tmp /content  # On Kaggle: df -h /tmp /kaggle/working
+```
+
+Continue only with a `Tesla T4` or `NVIDIA T4`, driver 560.35.05 or later, and at least
+8 GiB of free GPU memory, 8 GiB of available host memory and 4 GiB of free space on the
+evidence disk. The evidence disk is `/content` on Colab and `/kaggle/working` on Kaggle.
+`/tmp` must also hold the locked environment and the model assets. Their total size has not
+been measured, and the harness does not check `/tmp`.
+
+The driver floor is a compatibility check. The approval in step 4 needs a separate security
+review of the exact driver version. In every other case, [defer](#defer).
+
+## 2. Check out the reviewed source
+
+```sh
+git clone --no-checkout https://github.com/RMx-03/Vortex.git "$SRC"
+git -C "$SRC" checkout --quiet --detach "$SOURCE_SHA"
+test "$(git -C "$SRC" rev-parse HEAD)" = "$SOURCE_SHA"
+test -z "$(git -C "$SRC" status --porcelain=v1 --untracked-files=all)"
+mkdir -p -m 700 "$RUN"
+```
+
+Use the full reviewed commit SHA, never a branch or a tag. Do not upload other source.
+
+## 3. Build the locked environment (BLOCKED)
+
+Follow [Linux cloud bootstrap](reference-environment.md#linux-cloud-bootstrap-blocked-pending-verification)
+with the same `BASE`. That section owns the install commands and their gates. **Stop here
+until every gate is met.** The provider's preinstalled Python and packages are not a
+substitute.
+
+After an approved installation, this check must print `IMPORTS_VERIFIED`:
+
+```sh
+cd "$SRC"
+"$PYTHON" -B scripts/verify_reference_environment.py --profile t4-fp16
+```
+
+## 4. Check correctness
+
+Place the reviewed approval JSON at `$VORTEX_GPU_APPROVAL`. The
+[harness guide](../tests/gpu/README.md#exact-opt-in-controls) defines its fields. The harness
+stops with a `BLOCKED` or approval error when a control is missing, wrong or older than
+24 hours. `VORTEX_GPU_CACHE` must not exist yet.
+
+```sh
+cd "$SRC"
+VORTEX_GPU_EXECUTE=1 "$PYTHON" -B -m unittest discover -s tests/gpu -p "test_reference_parity.py" -v
+```
+
+The test captures twelve outputs and compares nine pairs. A skipped capture test is NOT
+VERIFIED, not a pass. A failed test stops its cell, so print the digests in a new cell,
+after a pass or a failure:
+
+```sh
+cat "$VORTEX_GPU_PRIVATE_ROOT"/*/review/qualification.INCOMPLETE
+cat "$VORTEX_GPU_PRIVATE_ROOT"/*/review/primary-export.json
+```
+
+Each file gives the `archive_sha256` and `capture_index_sha256` of one archive in the
+`exports` directory of the same attempt. Download every archive that exists:
+
+- `exports/primary.zip` holds the first nine captures. It and `primary-export.json` are
+  missing when the test fails before those captures finish.
+- `exports/capture.zip` holds the whole attempt, complete or not.
+
+If the test stops before an attempt starts, neither file exists. Reopen each archive from a
+checkout on the computer that keeps the copy. `primary.zip` and an incomplete `capture.zip`
+return exit code 2, because they are partial evidence.
+
+```powershell
+python -B tests/gpu/test_reference_parity.py --reopen $DownloadedArchive --destination $NewPrivateDestination --archive-sha256 $ArchiveSha256 --index-sha256 $IndexSha256
+```
+
+After a failure, stop here. Timings from step 5 count only after this capture has passed its
+independent review and received human approval.
+
+## 5. Run the timed trials
+
+Use the same session, approval and asset cache:
+
+```sh
+cd "$SRC"
+VORTEX_GPU_EXECUTE=1 VORTEX_GPU_MEASURE=1 "$PYTHON" -B -m unittest discover -s tests/gpu -p "test_baseline_measurement.py" -v
+```
+
+Each workload runs two warmups and five measured trials. The test checks the approval again,
+then syncs every trial line to `measurement-<session>-<workload>.jsonl` under
+`VORTEX_GPU_PRIVATE_ROOT` as the trial ends. It passes only when all five measured trials of
+each workload succeed. Export the files after a failure too. The
+[benchmark protocol](benchmarks.md#sequential-reference-measurement) defines the interval,
+the fields and the failure codes.
+
+The synced files are only on the session's disk. As trials finish, download the growing
+`measurement-*.jsonl` files from the provider's file pane. **NOT VERIFIED:** whether each
+pane can show and download a file while the cell runs. These early copies have no checksums.
+Checksums and the verified copy come only in steps 6 and 7, so losing the session loses
+every trial that you have not downloaded.
+
+## 6. Export a private bundle
+
+Find the session in the file names `measurement-<session>-<workload>.jsonl`:
+
+```sh
+ls "$VORTEX_GPU_PRIVATE_ROOT"
+```
+
+In a new cell, replace the placeholder and export the files of that session together. `ls`
+stops the cell when no file matches. The bundle directory must not exist yet, and its parent
+must.
+
+```sh
+cd "$SRC"
+SESSION=REPLACE_WITH_SESSION_FROM_THE_FILE_NAMES
+ls "$VORTEX_GPU_PRIVATE_ROOT/measurement-$SESSION"-*.jsonl
+cat "$VORTEX_GPU_PRIVATE_ROOT/measurement-$SESSION"-*.jsonl \
+  | "$PYTHON" -B scripts/export_reference_run.py --destination "$RUN/measurement-$SESSION"
+"$PYTHON" -m zipfile -c "$RUN/measurement-$SESSION.zip" "$RUN/measurement-$SESSION"
+sha256sum "$RUN/measurement-$SESSION.zip"
+```
+
+Keep the printed `sha256sums_sha256` and the ZIP digest. An incomplete export stops the cell
+before the ZIP step. To keep that bundle, set `SESSION` and run the last two commands in a
+new cell.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every saved file was read back and every workload in the bundle is complete. |
+| 2 | The destination was refused and nothing was written. |
+| 3 | The bundle is incomplete or damaged. `error_code` gives the reason. |
+
+### Bundle contents
+
+| File | Content |
+| --- | --- |
+| `01-A-warmup-1.json`, ... | One validated trial or workload summary each, numbered in run order |
+| `SHA256SUMS` | Checksum of every saved record, in the format that `sha256sum -c` reads |
+| `INCOMPLETE` | Present from the start. Holds the reason once the export fails. |
+| `COMPLETE` | Replaces `INCOMPLETE` in one rename, after every check. Holds the digest of `SHA256SUMS`. |
+
+Each record is synced, read back and listed before the exporter reads the next line. A crash,
+a full disk or a rejected line leaves the earlier records and `INCOMPLETE` in place. An
+existing directory is never reused.
+
+A bundle is complete when each workload in it has a summary with at least three successful
+measured trials. `OUTPUT_MISMATCH` makes the bundle incomplete, because changed output
+discredits the whole series. Another failure after three good trials does not, so also read
+`error_code` in each summary. `COMPLETE` covers only the workloads in the bundle. For a full
+run, check that the report lists `A`, `B` and `C`.
+
+The exporter validates each embedded manifest and recalculates each rate and summary. It
+refuses unknown fields instead of dropping them, with one exception. The manifest contract
+allows extra library keys in `effective_generation_config`. Those keys are kept, and only the
+scans below cover them.
+
+The exporter refuses credentials, email addresses and absolute local paths. It also refuses
+the user or host name of the exporting machine in the metadata. `--verify` repeats every
+check except the name check. The scans recognize known patterns only, and a bundle still
+holds prompts and generated text. A bundle is private evidence, not a publication candidate.
+
+## 7. Verify the private copy
+
+Everything under `RUN` is on the session's disk. Losing the session loses every file that
+you have not copied, so download the ZIP before you do anything else.
+
+- **Colab:** download the ZIP from the Files pane. Saving the notebook does not save files.
+- **Kaggle:** keep the notebook private and download the ZIP from its output files.
+  **NOT VERIFIED:** how a private session currently keeps, shows and downloads files under
+  `/kaggle/working`. Check this with a harmless file before step 4. Do not publish a dataset
+  or a public version to move the files.
+
+On the computer that keeps the copy, compare the ZIP digest, extract to a new private
+directory outside the checkout, and verify every file:
+
+```powershell
+Get-FileHash -Algorithm SHA256 $DownloadedArchive
+Expand-Archive -LiteralPath $DownloadedArchive -DestinationPath $NewPrivateDirectory
+python -B scripts/export_reference_run.py --verify "$NewPrivateDirectory/measurement-$Session"
+```
+
+The run is exported when this prints `"complete": true` and the same `sha256sums_sha256` as
+step 6. Matching checksums show an unchanged copy. They do not show who measured it or
+approve a result. After that, stop the session to release the GPU.
+
+A new session is a new run. Repeat every step, and never add its trials to an earlier bundle.
+
+## Defer
+
+Stop and record the reason when:
+
+- no free T4 is available, or the free allowance ends;
+- the driver, memory, disk or locked environment does not match;
+- an approval is missing or out of date;
+- you cannot confirm that storage is private, or cannot verify the downloaded copy.
+
+Keep incomplete evidence as it is. Do not change the precision, model, prompts or limits to
+get a result, and do not report an estimate in its place.
+
+## Not verified
+
+- Every step on a real Colab or Kaggle session, including the session limits and file panes.
+- The locked Linux environment, the T4 driver, FP16 execution and token parity.
+- Real timings and memory readings.
+- The exporter on a provider's disk. Continuous integration checks it with records from a
+  simulated device, on Linux and Windows.
