@@ -118,7 +118,7 @@ The first failure ends the run, because a CUDA fault can invalidate the session.
 
 An interruption that lands between trials, while a manifest is being drafted or validated or a line is being printed, can lose that attempt's line and the summary. Earlier lines remain and the exit code is still 130. Treat a series without a summary line as incomplete.
 
-Loading and generation errors keep their own codes. Output lines contain prompts and generated text. Redirect them to private storage outside the checkout. The command writes no files, and checksummed export is not implemented.
+Loading and generation errors keep their own codes. Output lines contain prompts and generated text. Redirect them to private storage outside the checkout. The command writes no files. `scripts/export_reference_run.py` saves lines in this format as a checksummed private bundle. The [free GPU workflow](reference-gpu-workflow.md#6-export-a-private-bundle) gives the gated procedure.
 
 ### GPU trials
 

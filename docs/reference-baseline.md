@@ -313,8 +313,10 @@ means only that the request returned valid adapter output, not that the environm
 or pretrained outputs are independently qualified. Failure/interruption emits an
 incomplete manifest and finite stderr code; prior completed lines are retained.
 Exit codes: 0 drafts/request success, 2 invalid preflight/arguments, 3 request failure,
-130 interruption. Keep stdout captures outside the public checkout; no durable
-export, timing, golden comparison or automatic publication is implemented.
+130 interruption. Keep stdout captures outside the public checkout. The CLI
+writes no files, compares no goldens and publishes nothing. `--measure` adds
+[timed trials](benchmarks.md#sequential-reference-measurement), and a separate script
+[exports them](reference-gpu-workflow.md#6-export-a-private-bundle) as a private bundle.
 
 `tests/integration/test_reference_generation.py` is opt-in with
 `VORTEX_REFERENCE_GENERATION_API=1` inside the existing locked CPU environment. It

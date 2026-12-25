@@ -1,6 +1,6 @@
 # Reproducing development and GPU experiments
 
-The public package is currently namespace scaffolding with Python 3.11+ support and no inference dependencies. There is no benchmark runner or model-serving command yet. Everything about model/GPU experiments below is a **planned procedure requiring separately authorized feature/experiment work**, not a completed experiment.
+The public package holds the reference baseline and namespace scaffolding. It supports Python 3.11+ and has no mandatory inference dependencies. `benchmarks/run_baseline.py` is written to run and time the pinned [reference baseline](reference-baseline.md) on a separately authorized host, but it has never run on a GPU. There is no comparative benchmark runner or model-serving command yet. Everything about model/GPU experiments below is a **planned procedure requiring separately authorized feature/experiment work**, not a completed experiment.
 
 ## Current CPU checks
 
@@ -30,7 +30,7 @@ For each future run, pin intended inputs and record the actual resolved environm
 | Protocol | Scenario/load mode, intended/actual arrivals, concurrency, batch/scheduler/KV limits, cache warmth, warmup policy, repeated-trial count/order, timing boundary/clock, measurement/drain rules and profiler status. |
 | Artifacts | Run/trial IDs, timestamps, complete/incomplete/invalid status and reasons, outcome/sample counts, raw-file checksums, analysis version and metric/quantile definitions. |
 
-Do not dump environment variables or credentials. Capture a whitelist of version/config fields; prompts, generated text, paths and traces remain private until reviewed. Pin the environment used for an experiment rather than relying on provider image defaults. Record actual versions again after installation; if the approved pins cannot be installed, stop that experiment and report the mismatch. No particular lockfile or runtime dependency versions have been approved in this scaffold.
+Do not dump environment variables or credentials. Capture a whitelist of version/config fields; prompts, generated text, paths and traces remain private until reviewed. Pin the environment used for an experiment rather than relying on provider image defaults. Record actual versions again after installation; if the approved pins cannot be installed, stop that experiment and report the mismatch. The reference baseline has hash-locked profiles in the [environment contract](reference-environment.md), but neither profile is cleared for a new install. No other dependency versions have been approved.
 
 Seeds are necessary records, not a cross-platform reproducibility guarantee. [PyTorch's reproducibility guidance](https://docs.pytorch.org/docs/stable/notes/randomness.html) documents platform/release limitations and deterministic-performance tradeoffs. Record the settings used by every method; correctness and performance runs with different settings are separate evidence.
 
@@ -38,10 +38,12 @@ Seeds are necessary records, not a cross-platform reproducibility guarantee. [Py
 
 GPU environments are temporary execution targets, not permanent infrastructure dependencies. Use an available free tier only; if no suitable GPU or quota remains, defer the experiment. Do not automatically switch to paid resources. Provider quotas, hardware and session duration can change, so record what the session actually supplies rather than promise a device or number of free hours. Confirm current provider rules before an authorized run.
 
+For the reference baseline, use the exact commands, gates and stop conditions in the [free GPU workflow](reference-gpu-workflow.md). The general procedure below also covers later experiments.
+
 1. Use public source at the pinned commit; do not upload the private development workspace. Install only the approved experiment dependency pins and selected model revision, outside timed inference. Keep account authentication out of notebooks and recorded artifacts.
 2. Probe and record the real environment. Run the future correctness checks before timing, choose one available GPU explicitly and validate its model/precision fit. Do not use the free notebook as a permanently hosted service.
 3. Execute the [benchmark protocol](benchmarks.md), with matched baselines in the same session where possible. Run short bounded trials, separate profiling, and checkpoint completed artifacts between trials.
-4. Write event records, manifests, outputs needed for private parity checks and completion/error markers to session-local storage. Export outside the timed window into operator-controlled persistent **private** storage while the session is alive. Save checksums and verify that the copied files can be reopened; a successful notebook save is not proof that every arbitrary file was retained.
+4. Write event records, manifests, outputs needed for private parity checks and completion/error markers to session-local storage. Export outside the timed window into operator-controlled persistent **private** storage while the session is alive. For measured reference trials, `scripts/export_reference_run.py` writes the checksums and markers, and its `--verify` option checks a copy. Save checksums and verify that the copied files can be reopened; a successful notebook save is not proof that every arbitrary file was retained.
 5. Preserve interrupted runs with partial-window/outcome metadata. On a new session, restore source/pins/manifests, re-probe hardware and repeat warmup; never append across sessions as if timing were continuous. Shut down/release the accelerator when finished.
 
 For **Colab**, download the run bundle to local private storage or copy it to an explicitly chosen private persistent location such as Drive, verifying the destination copy. Notebook saving alone does not save arbitrary VM files, and a final export cell cannot protect against abrupt termination. See the [official Colab FAQ](https://research.google.com/colaboratory/faq.html).
