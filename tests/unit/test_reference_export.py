@@ -581,7 +581,8 @@ class WorkflowDocumentTests(unittest.TestCase):
         text = self.text(self.RUNBOOK)
         self.assertEqual({name for name in controls if not re.search(rf"\b{name}=", text)}, set())
         self.assertEqual(set(re.findall(r"\bVORTEX_[A-Z0-9_]+", text)),
-                         {name for name in controls if name.startswith("VORTEX_")} | {"VORTEX_GPU_MEASURE"})
+                         {name for name in controls if name.startswith("VORTEX_")}
+                         | {"VORTEX_GPU_MEASURE", "VORTEX_GPU_CACHE_PROBE"})
         for name, value in harness._EARLY_CONTROLS.items():
             self.assertIn(f"{name}={value}", text)
         self.assertIn('"VORTEX_GPU_MEASURE"', (ROOT / "tests/gpu/test_baseline_measurement.py").read_text("utf-8"))

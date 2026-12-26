@@ -109,73 +109,82 @@ registration. The distribution source is a reproducibility/trust decision; a
 different interpreter build gets different numerical evidence even at the same
 patch version.
 
-### Linux cloud bootstrap (blocked pending verification)
+### Linux cloud bootstrap
 
-Select the immutable Astral archive
-`cpython-3.11.18+20261026-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz`
-from the release above. Verify the archive hash and signed provenance before
-confined extraction, then hash the resolved Python executable and record its
-full build. The historical uv 0.13.8 managed catalog selected a different build
-for 3.11.18. The new client catalog is not an approved build selector. Pass the
-verified absolute Python path and disable managed downloads.
+Run these steps only on the disposable machine of a free cloud session, after a separate
+approval of the exact source SHA. **NOT VERIFIED:** nobody has run them yet.
 
-The conditional Linux control-tool candidate is
-[uv 0.13.11](https://github.com/astral-sh/uv/releases/tag/0.13.11),
-with the official [Linux archive](https://github.com/astral-sh/uv/releases/download/0.13.11/uv-x86_64-unknown-linux-gnu.tar.gz)
-`uv-x86_64-unknown-linux-gnu.tar.gz` (17,189,222 advertised bytes) and
-metadata-advertised archive SHA-256
-`302504ac093f11a479d0618c2ebacd08ebeae16eb396b95a306a303a1a5ae6e3`.
-The [ZIP advisory](https://github.com/astral-sh/uv/security/advisories/GHSA-vjvj-3m3f-fgmm)
-prose recommends 0.13.10, while its patched-version field says `>0.13.10`.
-Version 0.13.11 satisfies that patched range unambiguously; this does not resolve
-the historical metadata contradiction or establish artifact authenticity.
-The approval contract rejects 0.13.10 and all other unapproved versions.
+Before the first download, read the current security notices for Python, its bundled
+OpenSSL, uv and pip. Stop if these steps can reach an open issue.
 
-Verify the actual archive bytes and signed source/build/release provenance
-independently before extraction. Hash the resolved uv executable before invoking
-it and bind the measured hash to the source-specific execution approval.
-Actual 0.13.11 archive bytes, signed provenance, executable hash, native
-compatibility and malformed-wheel regression behavior are **NOT VERIFIED**.
-Advisory-range compliance does not qualify runtime behavior or authorize execution.
-Historical uv 0.13.10 passive artifact/provenance evidence applies only to those
-original bytes; it does not qualify 0.13.11. Historical uv 0.13.8 qualification
-likewise does not qualify this replacement.
+Integrity rests on the SHA-256 values in this reviewed source. A Python archive, uv archive
+or wheel with other bytes is refused, whichever server sent it. curl uses the session's
+CA certificates, pip uses them together with its own list, and uv uses the Mozilla list
+built into it. The steps accept these limits:
 
-The commands below apply only to a separately authorized host after those
-checks and review of the effective Python libraries and installer TLS paths.
-Use a fresh owner-only directory and sanitized environment without inherited
-proxy settings, credentials, installer configuration or unreviewed cache.
-Use one fresh, immutable, exclusive Mozilla-derived CA PEM for both clients.
-The first candidate source is certifi 2026.10.23; its actual replacement bytes,
-SHA-256, authenticated provenance and parsed DER/SPKI inventory are **NOT VERIFIED**.
-Fingerprint review must exclude emSign ECC Root CA - G3, related compromised
-intermediate keys and all known signing/cross-signing paths, including AAA
-Certificate Services. Absent subject strings do not establish distrust coverage.
-Actual pinned-client tests must prove approved-chain success, ambient-only trust
-rejection, invalid-chain rejection and coverage of the original/cross-signed
-paths. The old Ubuntu bundle and prior TLS handshakes remain historical.
+- They do not repeat the check of signed build provenance. The provenance of the Python and
+  uv archives was verified once, for exactly the hashes below. For the wheels, only the
+  signed publication of `certifi` was verified. A verified origin shows who built or
+  published a file, not that it is harmless. A file that was already malicious when its hash
+  was recorded would pass.
+- They do not test how the installers handle bad certificates. Someone who can imitate a
+  download server can see or block a download, but cannot make a changed file pass.
+- They keep no second copy of the wheels.
 
-Pass the approved read-only PEM explicitly with uv `--cert` and pip
-`--use-deprecated=legacy-certs --cert`; pip `--cert` alone does not establish
-exclusive trust. Clear inherited CA/OpenSSL overrides, configuration, proxies
-and credential sources. A separately reviewed runner must enforce the approved
-CONNECT route, endpoints, redirects, quotas and pre/post PEM hashes. No insecure
-TLS flags or trust fallback are permitted. The venv step is offline and unseeded.
-The install steps use the locked original HTTPS wheel URLs.
+Never add a secret, a token or personal data to the session.
+
+Two downloads start the environment:
+
+| File | Release | SHA-256 |
+| --- | --- | --- |
+| `cpython-3.11.18+20261026-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz` | [20261026](https://github.com/astral-sh/python-build-standalone/releases/tag/20261026) | `17c4978a36c496dc53c08899ef8dad1ad2734f6325f08d6033a1e66419e0af26` |
+| `uv-x86_64-unknown-linux-gnu.tar.gz` | [0.13.11](https://github.com/astral-sh/uv/releases/tag/0.13.11) | `302504ac093f11a479d0618c2ebacd08ebeae16eb396b95a306a303a1a5ae6e3` |
+
+Use exactly these versions. A Python that uv selects can be another build, so managed
+downloads stay off. uv 0.13.11 is the first release that satisfies the patched range
+`>0.13.10` of its [ZIP advisory](https://github.com/astral-sh/uv/security/advisories/GHSA-vjvj-3m3f-fgmm).
+The GPU harness refuses every other uv version.
+
+Set `SRC` to the reviewed checkout and `BASE` to a new directory outside it. Run all blocks
+in the same shell.
 
 ```sh
 set -eu
-# BASE is outside the checkout. UV_EXACT and PYTHON_EXACT are verified absolute paths.
-"$UV_EXACT" --no-config --offline --no-python-downloads --no-cache \
-  venv --no-project --python "$PYTHON_EXACT" "$BASE/t4-fp16"
-"$PYTHON_EXACT" scripts/verify_reference_environment.py --profile t4-fp16 \
-  --emit-requirements "$BASE/t4-fp16-requirements.txt"
-"$PYTHON_EXACT" scripts/verify_reference_environment.py --profile t4-fp16 \
-  --bootstrap-only --emit-requirements "$BASE/pip-bootstrap.txt"
+mkdir -m 700 "$BASE"
+get() { curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output "$BASE/$1" "$2"; }
+get python.tar.gz 'https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.11.18%2B20261026-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz'
+get uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.13.11/uv-x86_64-unknown-linux-gnu.tar.gz
+sha256sum --check --strict <<EOF
+17c4978a36c496dc53c08899ef8dad1ad2734f6325f08d6033a1e66419e0af26  $BASE/python.tar.gz
+302504ac093f11a479d0618c2ebacd08ebeae16eb396b95a306a303a1a5ae6e3  $BASE/uv.tar.gz
+EOF
+tar -xzf "$BASE/python.tar.gz" -C "$BASE"
+tar -xzf "$BASE/uv.tar.gz" -C "$BASE" --strip-components=1
+sha256sum --check --strict <<EOF
+6145fea0259d56765987ab1c5a3bd82de22bacade83d34f356261376c4a5430e  $BASE/python/bin/python3.11
+e69b8b326ddf4cf3b25eb9819fc04eeba591b770936fa92fc12ca14b9eaa7fee  $BASE/uv
+EOF
 ```
 
-Before installation, verify that the venv resolves to the approved interpreter.
-Compare and retain the exact UTF-8 LF requirements bytes. Stop on any mismatch.
+`clean` starts a command without the provider's variables. Colab and Kaggle can preset
+options for pip and uv.
+
+```sh
+clean() { env -i HOME="$BASE" PATH=/usr/bin:/bin PIP_CONFIG_FILE=/dev/null NETRC=/dev/null "$@"; }
+PYTHON_EXACT="$BASE/python/bin/python3.11"
+clean "$BASE/uv" --no-config --offline --no-python-downloads --no-cache \
+  venv --no-project --python "$PYTHON_EXACT" "$BASE/t4-fp16"
+clean "$PYTHON_EXACT" -B "$SRC/scripts/verify_reference_environment.py" --profile t4-fp16 \
+  --emit-requirements "$BASE/t4-fp16-requirements.txt"
+clean "$PYTHON_EXACT" -B "$SRC/scripts/verify_reference_environment.py" --profile t4-fp16 \
+  --bootstrap-only --emit-requirements "$BASE/pip-bootstrap.txt"
+sha256sum --check --strict <<EOF
+98dc30285eaa277b03904f28825a5d15a56577999ef6a01c05bdb1572d5ec2da  $BASE/t4-fp16-requirements.txt
+3d561f19946b3f19e45ab6ddb34dc3de7a98dbf7a37973dccb5e794819295fb7  $BASE/pip-bootstrap.txt
+EOF
+```
+
+The generated files have fixed UTF-8 LF bytes. Stop on any mismatch.
 
 | Generated file | UTF-8 LF bytes | Expected SHA-256 |
 | --- | --- | --- |
@@ -183,43 +192,22 @@ Compare and retain the exact UTF-8 LF requirements bytes. Stop on any mismatch.
 | `pip-bootstrap.txt` (both profiles) | 249 | `3d561f19946b3f19e45ab6ddb34dc3de7a98dbf7a37973dccb5e794819295fb7` |
 | `windows-cpu-requirements.txt` | 5808 | `6d5d0181f67ce153858344697a369c976db32ffc8afe14e8172e2156775f1e30` |
 
-Option 2 retains and independently reads back each complete locked archive
-before native installation. The installer then downloads the same original
-HTTPS URL independently and enforces the same locked hash. This adds a transfer;
-parent byte/deadline budgets must cover both passes and require separate approval.
-Matching retained and installed-source hashes establish digest equivalence, not
-that the installer consumed the retained object or shared its HTTP transaction.
-Never substitute a retained file URL, rewrite PEP 610 metadata or manufacture
-receipts from expected lock values.
-
-The following native command fragments are conditional on the reviewed runner
-and all preceding gates; they do not implement retention or containment. Each
-stage needs separate execution approval and retained-object readback before
-launch. Stage A is pip-only uv bootstrap. Stage B is pip self-reinstallation and
-full genuine original-HTTPS URL/hash receipt verification. Stage C installs the
-full environment only after B passes. `CA_EXACT` is the approved absolute PEM
-path; a placeholder or the old bundle cannot satisfy the gate.
+Install the locked wheels from their original HTTPS URLs. uv first adds pip. Pip then
+reinstalls itself, because uv can leave the archive hash out of the installation record that
+the verifier reads.
 
 ```sh
-set -eu
-# Stage A: only after pip archive retention/readback and separate authorization.
-"$UV_EXACT" --no-config --no-python-downloads --no-cache --cert "$CA_EXACT" pip install \
+clean "$BASE/uv" --no-config --no-python-downloads --no-cache pip install \
   --python "$BASE/t4-fp16/bin/python" --no-deps --require-hashes \
   --keyring-provider disabled -r "$BASE/pip-bootstrap.txt"
-# Stage B: separate authorization; verify genuine pip URL/hash receipts afterward.
-PIP_CONFIG_FILE=/dev/null NETRC=/dev/null "$BASE/t4-fp16/bin/python" -I -m pip \
-  --disable-pip-version-check --no-input --no-cache-dir --keyring-provider disabled \
-  --use-deprecated=legacy-certs --cert "$CA_EXACT" \
-  install --force-reinstall --no-deps --require-hashes -r "$BASE/pip-bootstrap.txt"
-# Stage C: separate authorization and retained full-lock readback after B passes.
-PIP_CONFIG_FILE=/dev/null NETRC=/dev/null "$BASE/t4-fp16/bin/python" -I -m pip \
-  --disable-pip-version-check --no-input --no-cache-dir --keyring-provider disabled \
-  --use-deprecated=legacy-certs --cert "$CA_EXACT" \
-  install --force-reinstall --no-deps --require-hashes -r "$BASE/t4-fp16-requirements.txt"
-PIP_CONFIG_FILE=/dev/null "$BASE/t4-fp16/bin/python" -I -m pip \
-  --disable-pip-version-check check
-PIP_CONFIG_FILE=/dev/null "$BASE/t4-fp16/bin/python" \
-  scripts/verify_reference_environment.py --profile t4-fp16
+for lock in pip-bootstrap t4-fp16-requirements; do
+  clean "$BASE/t4-fp16/bin/python" -I -m pip --disable-pip-version-check --no-input \
+    --no-cache-dir --keyring-provider disabled install --force-reinstall --no-deps \
+    --require-hashes -r "$BASE/$lock.txt"
+done
+clean "$BASE/t4-fp16/bin/python" -I -m pip --disable-pip-version-check check
+cd "$SRC"
+env -u LD_LIBRARY_PATH "$BASE/t4-fp16/bin/python" -B scripts/verify_reference_environment.py --profile t4-fp16
 ```
 
 Run each shell block with fail-fast behavior as shown. A failed install or
@@ -232,17 +220,9 @@ native diagnostics are suppressed and public failures contain bounded reason
 codes with remediation. Missing dependencies, wrong interpreter, import errors
 and timeouts do not become a successful profile.
 
-The historical uv 0.10.7 verification observed empty PEP 610 archive-hash fields
-despite enforced install hashes. A Stage A uv receipt lacking an archive hash
-is limited bootstrap evidence, never final receipt qualification. Stage B must
-observe genuine pip 26.3 self-reinstall receipts with the exact original HTTPS
-URL and archive hash before Stage C. Final B/C receipt gates reject missing,
-stale, hashless or wrong-URL evidence and require exact installed closure and
-RECORD checks. The verifier refuses missing or stale hash receipts before
-importing native libraries; it never fills them from the expected lock to make
-an environment appear verified. Acquisition, installation and final receipt
-verdicts remain separate; a failed install leaves retained acquisition evidence
-only and an incomplete, quarantined environment.
+The verifier refuses a missing or wrong origin URL or archive hash before it imports native
+libraries. It never fills a record from the expected lock. A failed installation is
+incomplete. Delete it and start again in a new directory.
 
 Close running Python processes or restart the notebook kernel after installation
 before checking the profile. An already imported library can retain a different
@@ -291,13 +271,11 @@ the actual driver and T4, FP16 forward and cache growth are **NOT VERIFIED**.
 Windows forward/cache growth is also **NOT VERIFIED**. Neither execution
 profile is fully qualified.
 
-Stage A, native installation and cloud/GPU execution remain **BLOCKED** pending
-actual tool/CA provenance, advisory disposition, actual-client trust/receipt
-tests, private retention/runner implementation and separate authorization.
+Each native installation and cloud/GPU run needs a separate approval.
 The [pip 26.3 vendor inventory](https://github.com/pypa/pip/blob/26.3/src/pip/_vendor/vendor.txt)
 contains urllib3 2.8.0, replacing the reviewed affected vendored 2.7.0 paths.
-This is source evidence; the new wheel body, native TLS and receipts remain
-**NOT VERIFIED**. It does not qualify installed behavior or a pretrained golden.
+This is source evidence; the installed behavior remains **NOT VERIFIED**. It does not
+qualify a pretrained golden.
 
 Current advisory review supports only the restricted native-Qwen/eager path.
 Historical pins are not vulnerability-free. In particular:

@@ -738,26 +738,10 @@ loader, generator, schema-1 validator, immutable environment lock and comparator
 Default discovery is CPU-safe; real execution requires separately approved Linux
 T4/FP16/eager controls, a clean reviewed commit containing the harness, actual
 driver/security/resource verification and exact Python/uv executable identities.
-Linux bootstrap conditionally pins uv 0.13.11 and pip 26.3 while preserving
-the exact Python 3.11.18 standalone build 20261026; managed build substitution
-is forbidden. Version 0.13.11 unambiguously satisfies the uv ZIP advisory's
-`>0.13.10` patched field. The historical 0.13.10 prose/field contradiction remains;
-advisory-range compliance does not establish artifact authenticity or runtime
-qualification. Actual 0.13.11 archive bytes, signed provenance, measured executable,
-native compatibility and malformed-wheel negatives remain NOT VERIFIED.
-Exclusive common CA and native-client trust/receipt tests remain NOT VERIFIED.
-Historical uv 0.13.10 passive artifact/provenance evidence applies only to its
-original bytes; neither it nor uv 0.13.8 evidence qualifies this candidate.
-
-The [environment procedure](reference-environment.md#linux-cloud-bootstrap-blocked-pending-verification)
-requires independent complete archive retention/readback before native online
-installation from the same original HTTPS URL with the same enforced hash.
-Option 2 adds a separately budgeted transfer and establishes digest equivalence,
-not one transaction or consumption of the retained copy. Genuine PEP 610 URL/hash
-receipts remain mandatory at final Stage B/C gates; a hashless Stage A uv receipt
-is bootstrap evidence only. Acquisition, installation, final receipts and later
-golden approval are separate. Primary and replay bind to the same source-specific
-execution approval. Stage A and cloud/GPU execution remain BLOCKED; Linux CUDA,
+The [environment procedure](reference-environment.md#linux-cloud-bootstrap) pins the
+Python 3.11.18 build 20261026, uv 0.13.11, pip 26.3 and every wheel by SHA-256. It also
+states what it does not check. Primary and replay use one approval for the same source SHA.
+Installation, capture, evidence review and golden approval are separate steps. Linux CUDA,
 pretrained execution and human golden approval remain NOT VERIFIED.
 
 Before native work, supervised workers verify that Python honored

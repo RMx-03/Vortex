@@ -3,16 +3,13 @@
 This runbook takes the pinned [reference baseline](reference-baseline.md) from a free
 Colab or private Kaggle session to a verified private copy of its evidence.
 
-**Status: BLOCKED at step 3. Nobody has run this procedure on a GPU.** The Linux
-environment bootstrap still needs the security evidence and approvals listed in the
-[environment contract](reference-environment.md#linux-cloud-bootstrap-blocked-pending-verification)
-and the [GPU harness guide](../tests/gpu/README.md#prerequisites-for-a-separately-authorized-experiment).
-Steps 4 to 7 depend on step 3. No measurement exists.
+**Status: NOT VERIFIED. Nobody has run this procedure on a GPU.** Each run needs a separate
+approval of its source SHA and session. No measurement exists.
 
 ```mermaid
 flowchart TD
     A[1. Check the free session] -->|suitable T4| B[2. Check out the reviewed source SHA]
-    B --> C["3. Build the locked environment (BLOCKED)"]
+    B --> C[3. Build the locked environment]
     C --> D[4. Capture and compare reference tokens]
     D --> E[5. Run timed trials]
     E --> F[6. Export a checksummed private bundle]
@@ -70,10 +67,16 @@ Select a free GPU in the provider's own settings. The
 command prints the values that the harness checks later:
 
 ```sh
-nvidia-smi --id=0 --query-gpu=name,driver_version,memory.total,memory.free --format=csv,noheader
+env -u LD_LIBRARY_PATH nvidia-smi --id=0 --query-gpu=name,driver_version,memory.total,memory.free --format=csv,noheader
 grep MemAvailable /proc/meminfo
 df -h /tmp /content  # On Kaggle: df -h /tmp /kaggle/working
+ldconfig -p | grep -E 'lib(cuda|nvidia-ml)\.so\.1'
 ```
+
+The last command must list both libraries, and `nvidia-smi` must work without
+`LD_LIBRARY_PATH`, because the harness does not pass it to its workers. If not, run
+`ldconfig /usr/lib64-nvidia` on Colab or `ldconfig /usr/local/nvidia/lib64` on Kaggle, then
+repeat both checks. **NOT VERIFIED:** whether either provider needs this.
 
 Continue only with a `Tesla T4` or `NVIDIA T4`, driver 560.35.05 or later, and at least
 8 GiB of free GPU memory, 8 GiB of available host memory and 4 GiB of free space on the
@@ -96,21 +99,28 @@ mkdir -p -m 700 "$RUN"
 
 Use the full reviewed commit SHA, never a branch or a tag. Do not upload other source.
 
-## 3. Build the locked environment (BLOCKED)
+## 3. Build the locked environment
 
-Follow [Linux cloud bootstrap](reference-environment.md#linux-cloud-bootstrap-blocked-pending-verification)
-with the same `BASE`. That section owns the install commands and their gates. **Stop here
-until every gate is met.** The provider's preinstalled Python and packages are not a
-substitute.
+Run the [Linux cloud bootstrap](reference-environment.md#linux-cloud-bootstrap) with the same
+`SRC` and `BASE`, in one cell. That section owns the commands and states their limits. The
+provider's preinstalled Python and packages are not a substitute.
 
-After an approved installation, this check must print `IMPORTS_VERIFIED`:
+The last command there must print `IMPORTS_VERIFIED`. To repeat that check alone:
 
 ```sh
 cd "$SRC"
-"$PYTHON" -B scripts/verify_reference_environment.py --profile t4-fp16
+env -u LD_LIBRARY_PATH "$PYTHON" -B scripts/verify_reference_environment.py --profile t4-fp16
 ```
 
 ## 4. Check correctness
+
+Print the values that the approval needs:
+
+```sh
+"$PYTHON" -c 'import json, sys; print(json.dumps(sys.version))'
+sha256sum "$(readlink -f "$PYTHON")" "$VORTEX_GPU_UV"
+nvidia-smi --id=0 --query-gpu=driver_version --format=csv,noheader
+```
 
 Place the reviewed approval JSON at `$VORTEX_GPU_APPROVAL`. The
 [harness guide](../tests/gpu/README.md#exact-opt-in-controls) defines its fields. The harness
@@ -146,7 +156,16 @@ return exit code 2, because they are partial evidence.
 python -B tests/gpu/test_reference_parity.py --reopen $DownloadedArchive --destination $NewPrivateDestination --archive-sha256 $ArchiveSha256 --index-sha256 $IndexSha256
 ```
 
-After a failure, stop here. Timings from step 5 count only after this capture has passed its
+After a failure, stop here. After a pass, check the cache of the pinned model:
+
+```sh
+cd "$SRC"
+VORTEX_GPU_EXECUTE=1 VORTEX_GPU_CACHE_PROBE=1 "$PYTHON" -B -m unittest discover -s tests/gpu -p "test_reference_cache.py" -v 2>&1 | tee "$RUN/cache-check.txt"
+```
+
+Download `cache-check.txt` with the archives.
+
+Timings from step 5 count only after this capture has passed its
 independent review and received human approval.
 
 ## 5. Run the timed trials

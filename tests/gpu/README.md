@@ -38,48 +38,14 @@ Use the exact [locked environment](../../docs/reference-environment.md): officia
 Astral CPython 3.11.18 release 20261026, Linux x86_64/glibc >=2.28, all 43 locked
 wheel identities, Torch 2.10.0+cu126, Transformers 4.53.3, CUDA runtime 12.6,
 FP16/eager. Driver compatibility floor 560.35.05 is separate from security
-clearance. A current execution-specific security review must approve the actual
-driver and pinned dependency paths before native imports. No automatic upgrades.
+clearance. No automatic upgrades are allowed.
 
-**Conditional uv 0.13.11 integrity remains a blocking prerequisite.** Independently
-verify the official Linux archive's bytes and signed source/build/release
-provenance before extraction. Verify the resolved uv executable hash before use.
-The harness enforces the expected archive digest in the approval and checks the
-resolved executable against the independently measured hash. The operator
-verifies archive provenance separately. Use the exact verified Python 20261026
-executable and offline venv procedure in the locked environment instructions.
-The managed uv catalog can otherwise select a different build of Python 3.11.18.
-Actual 0.13.11 archive bytes, signed provenance, measured executable, on-host
-compatibility and malformed-wheel regression behavior are **NOT VERIFIED**.
-Historical uv 0.13.10 passive artifact/provenance evidence remains evidence for
-its original bytes only; neither it nor uv 0.13.8 qualification qualifies 0.13.11.
-
-The [ZIP advisory](https://github.com/astral-sh/uv/security/advisories/GHSA-vjvj-3m3f-fgmm)
-prose recommends 0.13.10, while its patched field says `>0.13.10`. Version 0.13.11
-unambiguously satisfies the patched range; the historical contradiction remains.
-Advisory-range compliance does not establish artifact authenticity, native safety
-or execution authorization. Superseded and unapproved releases are rejected.
-
-Both profiles now pin pip 26.3. Use the exact LF requirements identities in the
-locked environment instructions. Before native installation, independently
-retain and read back the locked compressed archives; native uv/pip then acquire
-the same original HTTPS URLs with the same enforced hashes. This Option 2
-procedure adds a transfer and needs separately approved cumulative budgets.
-Digest equivalence does not prove one shared transaction or consumption of the
-retained copy. Preserve genuine PEP 610 origins and archive hashes. A hashless
-Stage A uv bootstrap receipt is limited evidence; Stage B pip self-reinstall
-must establish full original-HTTPS URL/hash receipts before Stage C or final
-receipt qualification. Retention, installation and final receipts are separate.
-
-Require one fresh immutable exclusive Mozilla-derived PEM, reviewed by DER/SPKI
-fingerprints for emSign ECC Root CA - G3, compromised intermediates and all known
-AAA Certificate Services cross-signing paths. Do not infer exclusion from source
-labels or absent subjects. Replacement CA bytes/digest/provenance, actual-client
-trust rejection tests, native TLS/receipts and resource fit are **NOT VERIFIED**.
-Use explicit uv `--cert` and pip `--use-deprecated=legacy-certs --cert` with the
-same approved PEM and sterile configuration. Private acquisition/runner changes
-and separate execution authorization remain prerequisites. Stage A and cloud/GPU
-execution remain **BLOCKED**. None of these source changes approve a golden.
+Build the environment with the [Linux cloud bootstrap](../../docs/reference-environment.md#linux-cloud-bootstrap).
+It fixes the Python archive, the uv 0.13.11 archive and every wheel by SHA-256, and it
+states what it does not check. The harness refuses every other uv version. It also checks
+the origin URL and archive hash of each installed wheel. Native installation, resource fit
+and cloud/GPU execution are **NOT VERIFIED**. Each run needs a separate approval. None of
+these steps approves a golden.
 
 ## Exact opt-in controls
 
@@ -116,7 +82,23 @@ The approved Python archive SHA256 is
 `17c4978a36c496dc53c08899ef8dad1ad2734f6325f08d6033a1e66419e0af26`.
 The required Linux uv archive SHA256 is
 `302504ac093f11a479d0618c2ebacd08ebeae16eb396b95a306a303a1a5ae6e3`.
-Both executable hashes must come from the separate identity review. Symlinked
+The executables inside these archives have the SHA-256 values
+`6145fea0259d56765987ab1c5a3bd82de22bacade83d34f356261376c4a5430e` (Python) and
+`e69b8b326ddf4cf3b25eb9819fc04eeba591b770936fa92fc12ca14b9eaa7fee` (uv).
+The values measured in the session must equal them.
+
+Two fields record a decision by the operator:
+
+- `uv_identity_reviewed: true` means that the uv archive and executable in this session have
+  the required SHA-256 values. The signed provenance was verified once for that archive and
+  is not checked again in the session.
+- `security_reviewed: true` means that the operator read the current NVIDIA bulletins for
+  this driver and the current advisories for the pinned Python and its bundled OpenSSL, uv,
+  pip, Torch and Transformers versions, wrote down the open issues, and found none that this restricted
+  run can reach. An issue that the run can reach stops it. The decision covers one run on a
+  disposable machine.
+
+Symlinked
 venv interpreters are checked against their resolved regular executable. Use
 one approval for primary and replay, bound to the new reviewed source SHA and
 the actual free session. A missing or incompatible gate fails BLOCKED.
