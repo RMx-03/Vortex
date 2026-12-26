@@ -36,7 +36,7 @@ Seeds are necessary records, not a cross-platform reproducibility guarantee. [Py
 
 ## Future Colab / Kaggle procedure
 
-GPU environments are temporary execution targets, not permanent infrastructure dependencies. Use an available free tier only; if no suitable GPU or quota remains, defer the experiment. Do not automatically switch to paid resources. Provider quotas, hardware and session duration can change, so record what the session actually supplies rather than promise a device or number of free hours. Confirm current provider rules before an authorized run.
+GPU environments are temporary execution targets, not permanent infrastructure dependencies. Use an available free tier, or the included units of an existing Colab Pro plan when the owner approves them for that run; if no suitable GPU or quota remains, defer the experiment. Do not automatically switch to paid resources. Provider quotas, hardware and session duration can change, so record what the session actually supplies rather than promise a device or number of free hours. Confirm current provider rules before an authorized run.
 
 For the reference baseline, use the exact commands, gates and stop conditions in the [free GPU workflow](reference-gpu-workflow.md). The general procedure below also covers later experiments.
 

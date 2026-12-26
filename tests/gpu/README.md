@@ -23,7 +23,8 @@ Do not enable the GPU controls on a local laptop.
 
 ## Prerequisites for a separately authorized experiment
 
-Use a private, free interactive Colab or Kaggle allocation with one actual
+Use a private, interactive Colab or Kaggle allocation, free or covered by the included units
+of an existing Colab Pro plan that the owner approved for the run, with one actual
 Tesla T4/NVIDIA T4, capability 7.5, selected as `cuda:0`. No paid fallback,
 substitution, offload, quantization or relaxed determinism is supported. Require
 at least 8 GiB available host RAM, 8 GiB free/total VRAM and 4 GiB free evidence
@@ -70,7 +71,8 @@ The approval JSON is a trusted operator input, not a golden approval or a public
 schema extension. It has exactly these fields:
 
 - `execution_authorized: true`, matching `source_sha`, `profile_id: "t4-fp16"`,
-  `provider` (`colab-free` or `kaggle-free`).
+  `provider` (`colab-free`, `colab-pro` or `kaggle-free`). Use `colab-pro` for every session
+  that a paid Colab plan covers.
 - `security_reviewed: true`, exact `driver_version`, `reviewed_utc` in UTC within
   the preceding 24 hours, and integer `remaining_free_seconds` from 1 to 5400.
 - `tools`, containing exactly `python_archive_sha256`,
@@ -101,7 +103,7 @@ Two fields record a decision by the operator:
 Symlinked
 venv interpreters are checked against their resolved regular executable. Use
 one approval for primary and replay, bound to the new reviewed source SHA and
-the actual free session. A missing or incompatible gate fails BLOCKED.
+the actual session. A missing or incompatible gate fails BLOCKED.
 For historical evidence, use the original reviewed source SHA for read-only reopen.
 
 After all prerequisites and controls are approved, use the exact environment's

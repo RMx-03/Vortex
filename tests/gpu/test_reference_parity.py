@@ -46,6 +46,8 @@ UV_VERSION = "0.13.11"
 UV_RELEASE = f"https://github.com/astral-sh/uv/releases/tag/{UV_VERSION}"
 # Expected digest of the official Linux x86-64 GNU release archive.
 UV_ARCHIVE_SHA256 = "302504ac093f11a479d0618c2ebacd08ebeae16eb396b95a306a303a1a5ae6e3"
+# colab-pro is a paid plan. Evidence must not call such a session free.
+PROVIDERS = ("colab-free", "colab-pro", "kaggle-free")
 _EARLY_CONTROLS = {"CUDA_VISIBLE_DEVICES": "0", "PYTHONHASHSEED": "0",
     "CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONUNBUFFERED": "1"}
 _OPERATOR_ENVIRONMENT = {"PATH", "LANG", "LC_ALL", "VORTEX_GPU_EXECUTE", "VORTEX_GPU_PROFILE",
@@ -558,7 +560,7 @@ def validate_execution_contents(contents):
         get = lambda name: parse_json(contents[name])
         require(encode_json(get("capture.COMPLETE")) == encode_json(_CAPTURE_COMPLETE), "QUALIFICATION_MARKER")
         session, source, ledger = get("session.json"), get("source.json"), get("attempts.json")
-        require(session["profile_id"] == "t4-fp16" and session["provider"] in ("colab-free", "kaggle-free")
+        require(session["profile_id"] == "t4-fp16" and session["provider"] in PROVIDERS
             and session["candidate"] == "CAPTURED_UNREVIEWED" and session["human_approval"] == "NOT_APPROVED"
             and source["dirty"] is False and source["source_sha"] == session["source_sha"]
             and 1 <= len(source["files"]) <= 128
@@ -686,7 +688,7 @@ def validate_approval(approval, source, at=None):
         "uv_version", "uv_archive_sha256", "uv_executable_sha256", "uv_identity_reviewed", "uv_release"}
     require(approval.keys() == fields and approval["execution_authorized"] is True
         and approval["source_sha"] == source and approval["profile_id"] == "t4-fp16"
-        and approval["provider"] in ("colab-free", "kaggle-free")
+        and approval["provider"] in PROVIDERS
         and approval["security_reviewed"] is True
         and type(approval["remaining_free_seconds"]) is int
         and 0 < approval["remaining_free_seconds"] <= 5400, "APPROVAL_INVALID")
@@ -1672,6 +1674,15 @@ class ToolApprovalTests(unittest.TestCase):
             validate_approval(dict(approval, human_approval=True), approval["source_sha"])
         with self.assertRaisesRegex(Blocked, "^TOOL_IDENTITY_BLOCKED$"):
             validate_approval(dict(approval, tools=dict(approval["tools"], extra=True)), approval["source_sha"])
+
+    def test_only_known_providers_are_accepted(self):
+        approval = _profile_fixture()[3]
+        for provider in ("colab-free", "colab-pro", "kaggle-free"):
+            with self.subTest(provider=provider):
+                validate_approval(dict(approval, provider=provider), approval["source_sha"])
+        for provider in ("colab", "colab-paid", "", None):
+            with self.subTest(provider=provider), self.assertRaisesRegex(Blocked, "^APPROVAL_INVALID$"):
+                validate_approval(dict(approval, provider=provider), approval["source_sha"])
 
     def test_approval_is_source_bound_and_requires_current_security_review(self):
         approval = _profile_fixture()[3]

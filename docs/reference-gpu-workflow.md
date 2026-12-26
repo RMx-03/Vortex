@@ -24,8 +24,11 @@ flowchart TD
 
 ## Limits
 
-- Use only a GPU that the provider offers free of charge in an interactive session. If none
-  is available, defer. Never switch to a paid runtime.
+- Use a GPU that the provider offers free of charge in an interactive session. If none is
+  available, defer. Never buy compute units or switch to a paid runtime automatically.
+- One exception: the owner can approve a run on the included monthly units of a Colab Pro plan
+  that they already have. The approval then names `colab-pro` as the provider, so that the
+  evidence does not call the session free.
 - Quotas, session length and GPU type can change. Check what the session supplies.
 - Grant no new account permissions. Do not mount Drive, add a provider secret or sign in to
   Hugging Face. The pinned model is public.
