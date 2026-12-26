@@ -80,12 +80,21 @@ def _measurement(result: dict) -> TrialMeasurement:
     return trial
 
 
+def _host(host: dict) -> None:
+    """Accept only the three host fields; null is a value that the platform did not give."""
+    _require(host.keys() == {"cpu_model", "logical_cpus", "load_average_1m"})
+    model, cpus, load = host["cpu_model"], host["logical_cpus"], host["load_average_1m"]
+    _require((model is None or re.fullmatch(r"[!-~](?:[ -~]{0,126}[!-~])?", model) is not None)
+             and (cpus is None or (type(cpus) is int and cpus >= 1))
+             and (load is None or (type(load) is float and load >= 0)))
+
+
 def _measured_label(record: dict, accepted: list[dict]) -> str:
     """Check a trial or summary against the whitelist and the order the runner prints them in."""
     workload = record["workload"]
     prompt = _PROMPTS[workload]
     series = [item for item in accepted if item["workload"] == workload]
-    common = {"measurement_schema_version": 1, "workload": workload}
+    common = {"measurement_schema_version": 2, "workload": workload}
     if record["kind"] == "summary":
         code = series[-1]["error_code"]
         _require(series[-1]["kind"] == "trial" and (code is not None or len(series) == len(_SCHEDULE)))
@@ -97,9 +106,14 @@ def _measured_label(record: dict, accepted: list[dict]) -> str:
 
     phase, index = _SCHEDULE[len(series)]
     manifest, code, memory = record["manifest"], record["error_code"], record["device_memory_before"]
+    host, attention = record["host_before"], record["attention_implementation"]
     _same(record, {**common, "kind": "trial", "phase": phase, "index": index, "error_code": code,
-                   "device_memory_before": memory, "measurement": record["measurement"], "manifest": manifest})
+                   "host_before": host, "device_memory_before": memory, "attention_implementation": attention,
+                   "measurement": record["measurement"], "manifest": manifest})
     validate_manifest(manifest)
+    _host(host)
+    # A refused setting is evidence for a failed trial, but a successful one always ran eager.
+    _require(attention == "eager" or (not manifest["complete"] and (attention is None or type(attention) is str)))
     trial = _measurement(record["measurement"])
     _require(manifest["outcome"] == trial.outcome)
     if accepted:
@@ -140,7 +154,7 @@ def _names_this_machine(record: dict) -> bool:
     """Search the metadata only; prompts and output are ordinary words."""
     manifest = record.get("manifest", record)
     numerical = manifest.get("numerical") or {}
-    metadata = list(_strings([manifest.get("provenance"), numerical.get("environment"),
+    metadata = list(_strings([record.get("host_before"), manifest.get("provenance"), numerical.get("environment"),
                               numerical.get("effective_generation_config")]))
     names = {platform.node(), *(os.environ.get(key, "") for key in ("USER", "USERNAME", "LOGNAME"))}
     return any(re.search(rf"(?i)(?<!\w){re.escape(name)}(?!\w)", text)

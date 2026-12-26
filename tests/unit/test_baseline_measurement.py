@@ -1,6 +1,6 @@
 """Timing and memory contracts on a simulated asynchronous device; no inference packages."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import replace
 import importlib.util
 import io
@@ -28,6 +28,10 @@ ROOT = Path(__file__).resolve().parents[2]
 MIB = 1 << 20
 EOS = (151645, 151643)
 HOST_COST = 64.0  # Far above any generation interval, so timed host work is obvious.
+PACKAGE_CHECK = fixtures.generation._dependencies  # The real one, before any test replaces it.
+CPU = "Intel(R) Xeon(R) CPU @ 2.00GHz"
+CPUINFO = "".join(f"processor\t: {index}\nmodel\t\t: 85\nmodel name\t: {CPU}\nflags\t\t: fpu vme\n\n"
+                  for index in range(2))
 PROFILES = {"windows-cpu": ("cpu", "float32", "2.10.0+cpu"),
             "t4-fp16": ("cuda:0", "float16", "2.10.0+cu126")}
 
@@ -119,6 +123,8 @@ class Host(fixtures.Boundary):
         self.gpu, self.attempts = Device(), 0
         self.outputs = [21, 151643]
         self.on_attempt = lambda attempt, cache: None
+        self.on_check = lambda loaded: None
+        self.cpuinfo, self.cpus, self.load = CPUINFO, 2, (.41, .52, .36)
         self.profile = profile
         device, dtype, version = PROFILES[profile]
         self.torch.cuda = self.gpu
@@ -152,6 +158,40 @@ class Host(fixtures.Boundary):
         self.gpu.now += HOST_COST
         return super().decode(ids, **kwargs)
 
+    def installed(self):
+        """A package check that costs host time, so a check inside an interval would lengthen it."""
+        backend = SimpleNamespace(GenerationConfig=fixtures.GenerationConfig, DynamicCache=fixtures.Cache)
+
+        def check(loaded):
+            self.gpu.events.append("check")
+            self.gpu.now += HOST_COST
+            self.on_check(loaded)
+            return backend
+        return patch.object(fixtures.generation, "_dependencies", side_effect=check)
+
+    def read_text(self, path, encoding):
+        if path != Path("/proc/cpuinfo"):
+            raise AssertionError("unexpected host file")
+        if self.cpuinfo is None:
+            raise FileNotFoundError
+        return self.cpuinfo
+
+    def load_average(self):
+        if self.load is None:
+            raise OSError
+        return self.load
+
+    @contextmanager
+    def load_averages(self):
+        """Replace os.getloadavg, or remove it when load_average is None, as on Windows."""
+        with patch.object(os, "getloadavg", self.load_average, create=True):
+            if self.load_average is None:
+                del os.getloadavg
+            try:
+                yield
+            finally:
+                os.getloadavg = None  # patch can undo only a name that exists.
+
     def run_cli(self, cli, *extra, load=None):
         def prepare(loaded, messages, config):
             return replace(self.prompt, messages_sha256=manifest.canonical_digest({"messages": messages}))
@@ -163,6 +203,9 @@ class Host(fixtures.Boundary):
                 patch.object(cli, "prepare_prompt", side_effect=prepare), \
                 patch.object(cli, "configure_determinism", return_value=determinism), \
                 patch.object(cli, "time", SimpleNamespace(perf_counter=self.gpu.clock)), \
+                patch.object(Path, "read_text", autospec=True, side_effect=self.read_text), \
+                patch.object(os, "cpu_count", return_value=self.cpus), \
+                self.load_averages(), \
                 patch.dict(sys.modules, {"torch": None if self.profile == "windows-cpu" else self.torch}), \
                 patch.dict(os.environ, {"PYTHONHASHSEED": "0", "CUBLAS_WORKSPACE_CONFIG": ":4096:8"}), \
                 redirect_stdout(out), redirect_stderr(error):
@@ -368,6 +411,9 @@ class MeasuredCLITests(unittest.TestCase):
             self.assertEqual(timing["absolute_peak_allocated_bytes"], MIB + host.CACHE_BYTES)
             self.assertEqual(line["device_memory_before"],
                              {"free_bytes": 15 * 1024 * MIB, "total_bytes": 16 * 1024 * MIB})
+            self.assertEqual(line["host_before"], {"cpu_model": CPU, "logical_cpus": 2, "load_average_1m": .41})
+            self.assertEqual((line["measurement_schema_version"], line["attention_implementation"]), (2, "eager"))
+        self.assertEqual(summary["measurement_schema_version"], 2)
         self.assertEqual((summary["attempted"], summary["completed"], summary["complete"]), (5, 5, True))
         self.assertIsNone(summary["error_code"])
         self.assertEqual(summary["wall_seconds"], {"min": 2.25, "median": 2.25, "max": 2.25})
@@ -378,8 +424,71 @@ class MeasuredCLITests(unittest.TestCase):
         start = host.gpu.now
         _, trials, _, _ = self.measured(host)
         self.assertEqual({line["measurement"]["timing"]["wall_seconds"] for line in trials}, {2.25})
-        # One ID transfer and two decodes per trial really happened, outside the intervals.
-        self.assertEqual(host.gpu.now - start, 7 * (2.25 + 3 * HOST_COST))
+        # One package check, one ID transfer and two decodes per trial really happened, outside the intervals.
+        self.assertEqual(host.gpu.now - start, 7 * (2.25 + 4 * HOST_COST))
+
+    def test_package_check_ends_before_each_clock_starts(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                host = Host(profile)
+                self.assertEqual(self.measured(host)[0], 0)
+                self.assertEqual([event for event in host.gpu.events if event in ("check", "clock")],
+                                 ["check", "clock", "clock"] * 7)
+
+    def test_failed_package_check_stops_before_its_trial_is_timed(self):
+        mismatch = ReferenceLoadingError("ENVIRONMENT_MISMATCH")
+        for changed, attempted, error, code, exit_code, outcome in (
+                (1, 0, mismatch, "ENVIRONMENT_MISMATCH", 3, "failed"),
+                (4, 2, mismatch, "ENVIRONMENT_MISMATCH", 3, "failed"),
+                (1, 0, KeyboardInterrupt(), "INTERRUPTED", 130, "interrupted"),
+                (4, 2, KeyboardInterrupt(), "INTERRUPTED", 130, "interrupted")):
+            with self.subTest(changed=changed, code=code):
+                host = Host()
+
+                def check(loaded):
+                    if host.gpu.events.count("check") == changed:
+                        PACKAGE_CHECK(loaded)
+                host.on_check = check
+                with patch.object(fixtures.generation, "_import_origins", side_effect=error):
+                    status, trials, summary, stderr = self.measured(host)
+                self.assertEqual((status, json.loads(stderr)["error_code"]), (exit_code, code))
+                self.assertEqual([line["error_code"] for line in trials], [None] * (changed - 1) + [code])
+                self.assertEqual((trials[-1]["measurement"]["outcome"], trials[-1]["manifest"]["complete"]),
+                                 (outcome, False))
+                self.assertEqual((host.attempts, host.gpu.events.count("clock")), (changed - 1, 2 * (changed - 1)))
+                self.assertEqual((summary["attempted"], summary["error_code"]), (attempted, code))
+
+    def test_unavailable_host_values_are_null(self):
+        def stop(attempt, cache):
+            raise RuntimeError  # One failed trial is enough, and it must keep its host values.
+        other = CPUINFO.replace(CPU, "Another CPU", 1)
+        for cpuinfo, cpus, load, expected in (
+                (None, None, None, (None, None, None)), ("", 2, (0.0, 0.0, 0.0), (None, 2, 0.0)),
+                ("model name\t: unknown\n", 2, None, (None, 2, None)), ("model name\t:\n", 2, None, (None, 2, None)),
+                (other, 2, None, (None, 2, None)), (CPUINFO, None, (.41, .52, .36), (CPU, None, .41))):
+            with self.subTest(expected=expected, cpuinfo=cpuinfo):
+                host = Host()
+                host.on_attempt, host.cpuinfo, host.cpus, host.load = stop, cpuinfo, cpus, load
+                _, trials, _, _ = self.measured(host)
+                self.assertEqual([line["host_before"] for line in trials],
+                                 [dict(zip(("cpu_model", "logical_cpus", "load_average_1m"), expected))])
+
+    def test_platform_without_a_load_average_function_records_null(self):
+        original, present = vars(os).get("getloadavg"), []
+        host = Host()
+        host.load_average = None
+        host.on_check = lambda loaded: present.append(hasattr(os, "getloadavg"))
+        code, trials, _, error = self.measured(host)
+        self.assertEqual((code, present), (0, [False] * 7), error)
+        self.assertEqual([line["host_before"]["load_average_1m"] for line in trials], [None] * 7)
+        self.assertIs(vars(os).get("getloadavg"), original)
+
+    def test_observed_attention_setting_is_recorded_when_it_is_refused(self):
+        host = Host()
+        host.model.config._attn_implementation = "sdpa"
+        _, trials, _, _ = self.measured(host)
+        self.assertEqual([(line["error_code"], line["attention_implementation"]) for line in trials],
+                         [("INVALID_CONFIG", "sdpa")])
 
     def test_failure_stops_the_series_and_keeps_every_attempt(self):
         for attempt, error, code, exit_code, measured, completed in (
@@ -479,7 +588,7 @@ class GPUHarnessTests(unittest.TestCase):
             spec.loader.exec_module(gpu)
         with tempfile.TemporaryDirectory() as directory, patch.object(os, "fsync", wraps=os.fsync) as sync:
             path = Path(directory) / "measurement.jsonl"
-            with gpu.stdout_to_private_file(path):
+            with gpu.harness.stdout_to_private_file(path):
                 before = sync.call_count
                 for count in (1, 2):
                     print("{}", flush=True)
@@ -488,11 +597,11 @@ class GPUHarnessTests(unittest.TestCase):
                     self.assertEqual(sync.call_count - before, count)
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-            with self.assertRaises(FileExistsError), gpu.stdout_to_private_file(path):
+            with self.assertRaises(FileExistsError), gpu.harness.stdout_to_private_file(path):
                 pass
             self.assertEqual(path.read_bytes(), b"{}\n" * 2)
         public = ROOT / "measurement.jsonl"
-        with self.assertRaises(gpu.harness.Blocked), gpu.stdout_to_private_file(public):
+        with self.assertRaises(gpu.harness.Blocked), gpu.harness.stdout_to_private_file(public):
             pass
         self.assertFalse(public.exists())
 

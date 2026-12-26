@@ -6,6 +6,7 @@ Synthetic fixtures are never pretrained evidence or human-approved goldens.
 
 from __future__ import annotations
 
+from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
 import argparse
 from dataclasses import asdict
@@ -157,6 +158,30 @@ def atomic_bytes(path, data):
 
 def atomic_json(path, value):
     return atomic_bytes(path, encode_json(value))
+
+
+class SyncedLines(io.TextIOWrapper):
+    """The writer flushes once per record, so each record reaches the disk."""
+
+    def flush(self):
+        super().flush()
+        os.fsync(self.fileno())
+
+
+@contextmanager
+def stdout_to_private_file(path):
+    """Refuse an existing or public path; a later crash keeps every synced record."""
+    private_path(str(path))
+    require(shutil.disk_usage(path.parent).free >= 2 * LIMIT, "WRITE_SPACE")
+    file = open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
+    with SyncedLines(file, encoding="ascii", newline="\n") as stream, redirect_stdout(stream):
+        if os.name == "posix":
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        yield
 
 
 def source_identity(root, approved_sha):
@@ -907,7 +932,8 @@ def worker_protocol(role, paths, approval, source, session, emit, state=None):
         def load():
             nonlocal loaded
             loaded = guarded_load(state, offline=True)
-            return {"status": "VERIFIED", "offline": True, "dtype": "float16", "attention": "eager"}
+            return {"status": "VERIFIED", "offline": True, "dtype": "float16",
+                    "attention": loaded.model.config._attn_implementation}
         stage("load", load)
         from run_baseline import read_workloads
         workloads = {w["id"]: w["messages"] for w in read_workloads()}
@@ -1886,7 +1912,7 @@ class CaptureSessionTests(unittest.TestCase):
         events, loads = [], []
         def fake_load(*args, **kwargs):
             loads.append(kwargs)
-            return object()
+            return SimpleNamespace(model=SimpleNamespace(config=SimpleNamespace(_attn_implementation="observed")))
         def capture(loaded, messages, source, supplied_session, determinism):
             from vortex.executor.reference_loading import SYNTHETIC_PROMPTS
             letter = "ABC"[SYNTHETIC_PROMPTS.index(messages[0]["content"])]
@@ -1901,6 +1927,8 @@ class CaptureSessionTests(unittest.TestCase):
         self.assertEqual([e["stage"] for e in events if e["event"] == "done" and e["stage"] in CAPTURES], list(CAPTURES))
         self.assertEqual(len(loads), 2)
         self.assertTrue(all(item["offline"] is True for item in loads))
+        self.assertEqual([e["data"]["attention"] for e in events if e["event"] == "done" and e["stage"] == "load"],
+                         ["observed"] * 2)
 
 
 class ReviewRegressionTests(unittest.TestCase):

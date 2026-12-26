@@ -7,39 +7,12 @@ never printed. A pass here approves no golden output and establishes no capacity
 or improvement claim.
 """
 
-from contextlib import contextmanager, redirect_stdout
-import io
 import os
-import shutil
 import time
 import unittest
 from uuid import uuid4
 
 import test_reference_parity as harness
-
-
-class SyncedLines(io.TextIOWrapper):
-    """The measured CLI flushes once per record, so each record reaches the disk."""
-
-    def flush(self):
-        super().flush()
-        os.fsync(self.fileno())
-
-
-@contextmanager
-def stdout_to_private_file(path):
-    """Refuse an existing or public path; a later crash keeps every synced record."""
-    harness.private_path(str(path))
-    harness.require(shutil.disk_usage(path.parent).free >= 2 * harness.LIMIT, "WRITE_SPACE")
-    file = open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
-    with SyncedLines(file, encoding="ascii", newline="\n") as stream, redirect_stdout(stream):
-        if os.name == "posix":
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        yield
 
 
 class GPUMeasurementTests(unittest.TestCase):
@@ -65,7 +38,7 @@ class GPUMeasurementTests(unittest.TestCase):
         for workload in read_workloads():
             # No subTest: a device fault must end this process, not reach the next workload.
             path = paths["root"] / f"measurement-{session}-{workload['id']}.jsonl"
-            with stdout_to_private_file(path):
+            with harness.stdout_to_private_file(path):
                 _measure_workload(workload, loaded, state["config"], state["determinism"],
                                   lambda: _draft(state["config"], source, False, None, session))
             *trials, summary = map(harness.parse_json, harness.read_bytes(path).splitlines())
@@ -75,6 +48,7 @@ class GPUMeasurementTests(unittest.TestCase):
                 harness.validate_manifest(line["manifest"])
                 result, timing = line["measurement"], line["measurement"]["timing"]
                 self.assertTrue(line["manifest"]["complete"] and result["complete"])
+                self.assertEqual(line["attention_implementation"], "eager")
                 self.assertEqual(result["generated_tokens"], len(line["manifest"]["outputs"]["generated_ids"]))
                 self.assertGreater(timing["wall_seconds"], 0)
                 # Loading finished before the interval, so the weights are already resident.

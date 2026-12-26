@@ -66,27 +66,30 @@ Loading finishes before the first trial. Each workload then runs two warmups and
 
 ```mermaid
 flowchart LR
-    W[Two warmups] --> S1[Synchronize, read baseline, reset peaks]
+    W[Two warmups] --> P[Check installed packages]
+    P --> S1[Synchronize, read baseline, reset peaks]
     S1 --> C1[Start clock]
     C1 --> G[generate_raw_reference]
     G --> S2[Synchronize]
     S2 --> C2[Stop clock, read peaks]
     C2 --> M[Copy IDs, decode, release cache]
     M --> R[Print trial record]
-    R -->|next trial| S1
+    R -->|next trial| P
 ```
 
 Warmups follow the same steps as measured trials. Their records are kept and labelled, and the summary excludes them.
 
 ### Timed interval
 
-The interval is the whole `generate_raw_reference` call, from an idle device to observed completion. It includes work on the host that is not model execution: input and configuration validation, the installed-package and import-origin check, generation settings and cache construction, the Hugging Face generation loop, and checks of the output's shape, type, device and cache length. The package check reads installed-package metadata on every call, and its cost has not been measured. Do not present this interval as model or device time.
+The interval is the whole `generate_raw_reference` call, from an idle device to observed completion. It includes work on the host that is not model execution: input and configuration validation, generation settings and cache construction, the Hugging Face generation loop, and checks of the output's shape, type, device and cache length. Do not present this interval as model or device time.
+
+The installed-package and import-origin check runs before the clock starts, in every warmup and measured trial. A changed environment therefore stops the series with `ENVIRONMENT_MISMATCH` before that trial is timed, and the failed attempt keeps its record. Other callers of `generate_raw_reference` get the same check inside the call.
 
 Loading, prompt preparation, copying token IDs to the host, validating those IDs, decoding and printing are outside the interval. Model-load time and prompt-to-text pipeline time are not measured.
 
 ### Trial records
 
-Each attempt prints one JSON line when it ends. The line embeds the unchanged schema-1 manifest under `manifest`, next to `measurement_schema_version`, `kind`, `workload`, `phase`, `index` and `error_code`. The `measurement` object holds:
+Each attempt prints one JSON line when it ends. The line embeds the unchanged schema-1 manifest under `manifest`, next to `measurement_schema_version`, `kind`, `workload`, `phase`, `index` and `error_code`. `measurement_schema_version` is 2. Version 1 timed the package check too, so never combine or compare its durations with version 2. The `measurement` object holds:
 
 | Field | Meaning |
 | --- | --- |
@@ -102,6 +105,16 @@ Each attempt prints one JSON line when it ends. The line embeds the unchanged sc
 
 On `cuda:0`, `device_memory_before` gives free and total device bytes, which also reflect the CUDA context and other processes. All memory fields are null on CPU, which means unavailable, not zero.
 
+`host_before` describes the host just before the attempt, outside the interval. A null value is unavailable, never an estimate:
+
+| Field | Meaning |
+| --- | --- |
+| `cpu_model` | Processor name from `/proc/cpuinfo`. Null on other systems, and when that file gives no name or more than one. |
+| `logical_cpus` | Logical processors in the system. A container or an affinity setting can allow fewer. |
+| `load_average_1m` | 1-minute system load average. Null on Windows. |
+
+`attention_implementation` is the setting read from the loaded model. Generation refuses every value except `eager`.
+
 One summary line per workload gives planned, attempted and completed measured trials, with the minimum, median and maximum `wall_seconds`. Its rate is total useful tokens divided by total seconds, not a mean of per-trial rates. `error_code` is the code that ended the series early, or null. `complete` is true when at least three measured trials succeeded, even if another error then ended the series. `OUTPUT_MISMATCH` is the exception: changed output discredits every timing in the series, so `complete` is false and the wall statistics and rate are null, while the counts remain. Timings on the earlier trial lines of such a series must not be used either. Samples this small support no percentile or tail claim.
 
 ### Failures
@@ -116,7 +129,7 @@ The first failure ends the run, because a CUDA fault can invalidate the session.
 | `OUTPUT_MISMATCH` | Token IDs differed from the first attempt, so no timing in the series can be trusted. |
 | `REQUEST_FAILED` | Another native error, including a device fault reported while synchronizing. |
 
-An interruption that lands between trials, while a manifest is being drafted or validated or a line is being printed, can lose that attempt's line and the summary. Earlier lines remain and the exit code is still 130. Treat a series without a summary line as incomplete.
+An interruption that lands between trials, while a manifest is being drafted or validated, the host is being read or a line is being printed, can lose that attempt's line and the summary. Earlier lines remain and the exit code is still 130. Treat a series without a summary line as incomplete.
 
 Loading and generation errors keep their own codes. Output lines contain prompts and generated text. Redirect them to private storage outside the checkout. The command writes no files. `scripts/export_reference_run.py` saves lines in this format as a checksummed private bundle. The [free GPU workflow](reference-gpu-workflow.md#6-export-a-private-bundle) gives the gated procedure.
 

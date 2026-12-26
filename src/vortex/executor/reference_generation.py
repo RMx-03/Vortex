@@ -118,6 +118,16 @@ def _dependencies(loaded: LoadedReference) -> SimpleNamespace:
     raise ReferenceGenerationError("ENVIRONMENT_MISMATCH")
 
 
+def verified_backend(loaded: LoadedReference) -> SimpleNamespace:
+    """Check the installed packages and import origins; return the library classes to use.
+
+    A timed caller runs this before its clock starts and passes the result to
+    generate_raw_reference. Raises ReferenceGenerationError, ENVIRONMENT_MISMATCH
+    when the environment is no longer the one used for loading.
+    """
+    return _checked(_dependencies, loaded)
+
+
 def _tensor(tensor: Tensor, loaded: LoadedReference, minimum: int, maximum: int,
             code: str) -> None:
     torch = loaded._torch
@@ -177,9 +187,11 @@ def _export(settings: object) -> dict[str, object]:
     return json.loads(json.dumps(data))
 
 
-def _raw(loaded: LoadedReference, prompt: PreparedPrompt, config: ReferenceConfig) -> RawGenerationOutput:
+def _raw(loaded: LoadedReference, prompt: PreparedPrompt, config: ReferenceConfig,
+         backend: SimpleNamespace | None) -> RawGenerationOutput:
     _validate(loaded, prompt, config)
-    backend = _dependencies(loaded)
+    if backend is None:
+        backend = _dependencies(loaded)
     settings = backend.GenerationConfig(**_settings(config, len(prompt.prompt_token_ids)))
     cache = backend.DynamicCache()
     _require(type(cache.get_seq_length()) is int and cache.get_seq_length() == 0, "INVALID_OUTPUT")
@@ -201,18 +213,21 @@ def _raw(loaded: LoadedReference, prompt: PreparedPrompt, config: ReferenceConfi
                                prompt.prompt_token_ids, id(loaded.model), backend.DynamicCache)
 
 
-def generate_raw_reference(loaded: LoadedReference, prompt: PreparedPrompt,
-                           config: ReferenceConfig) -> RawGenerationOutput:
+def generate_raw_reference(loaded: LoadedReference, prompt: PreparedPrompt, config: ReferenceConfig,
+                           *, backend: SimpleNamespace | None = None) -> RawGenerationOutput:
     """Validate and call HF generate once with fresh greedy settings/cache.
 
     Bounds are token caps, not a wall-time/memory guarantee. Synchronous native
     failures are sanitized without retries or fallback; interruption propagates.
-    No host token materialization, serialization or decoding occurs. A future raw-operation
-    interval includes input comparisons, configuration validation and fresh cache
+    No host token materialization, serialization or decoding occurs. An interval around
+    this call includes input comparisons, configuration validation and fresh cache
     construction; CUDA synchronization/timing remain the caller's responsibility.
     The caller must serialize use of the mutable loaded model and input tensors.
+
+    Without backend, the installed-package check runs inside this call. Only a timed
+    caller passes backend: the result of verified_backend(loaded) for this request.
     """
-    return _checked(_raw, loaded, prompt, config)
+    return _checked(_raw, loaded, prompt, config, backend)
 
 
 def _materialize(raw: RawGenerationOutput, loaded: LoadedReference, prompt: PreparedPrompt,
@@ -271,8 +286,9 @@ def generate_reference(loaded: LoadedReference, prompt: PreparedPrompt,
                        config: ReferenceConfig) -> GenerationResult:
     """Untimed correctness convenience; release local raw/cache references on exit.
 
-    For future generation timing use generate_raw_reference, end the interval,
-    then materialize_generation. No successful result is returned on failure.
+    For timing, call verified_backend before the clock starts, then
+    generate_raw_reference(..., backend=...), end the interval, then call
+    materialize_generation. No successful result is returned on failure.
     """
     raw = generate_raw_reference(loaded, prompt, config)
     try:

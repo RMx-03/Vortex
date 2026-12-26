@@ -166,7 +166,25 @@ cd "$SRC"
 VORTEX_GPU_EXECUTE=1 VORTEX_GPU_CACHE_PROBE=1 "$PYTHON" -B -m unittest discover -s tests/gpu -p "test_reference_cache.py" -v 2>&1 | tee "$RUN/cache-check.txt"
 ```
 
-Download `cache-check.txt` with the archives.
+The check compares its output with the token IDs of captures `A1`, `B1` and `C1`. It needs
+exactly one complete capture under `VORTEX_GPU_PRIVATE_ROOT`, made from the same source SHA.
+Otherwise it stops before it loads the model:
+
+| Code | Cause |
+| --- | --- |
+| `CAPTURE_MISSING` | No attempt under the private root has a complete capture. |
+| `CAPTURE_AMBIGUOUS` | More than one attempt has a complete capture. |
+| `CAPTURE_INVALID` | The capture is damaged or lacks required evidence. |
+| `CAPTURE_SOURCE` | The capture was made from another source SHA. |
+
+Use a new, empty `VORTEX_GPU_PRIVATE_ROOT` for each capture. If two complete captures exist,
+move the older attempt out of the root and repeat only the cache check. The check never
+chooses between them.
+
+It syncs one line for each prompt to `cache-check-<session>.jsonl` under the private root,
+also when a comparison fails. When there is no usable capture, the file holds one line with
+the code. A failure in the preflight, the asset check or the model load leaves no JSON line,
+and its reason is only in `cache-check.txt`. Download both files with the archives.
 
 Timings from step 5 count only after this capture has passed its
 independent review and received human approval.
@@ -243,6 +261,9 @@ measured trials. `OUTPUT_MISMATCH` makes the bundle incomplete, because changed 
 discredits the whole series. Another failure after three good trials does not, so also read
 `error_code` in each summary. `COMPLETE` covers only the workloads in the bundle. For a full
 run, check that the report lists `A`, `B` and `C`.
+
+The exporter accepts `measurement_schema_version` 2 only. Verify a version 1 bundle with the
+source commit that made it, because its interval was different.
 
 The exporter validates each embedded manifest and recalculates each rate and summary. It
 refuses unknown fields instead of dropping them, with one exception. The manifest contract

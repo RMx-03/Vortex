@@ -213,7 +213,8 @@ Its APIs consume a matching validated `ReferenceConfig`, `LoadedReference` and
 `PreparedPrompt` from the loading adapter:
 
 ```python
-generate_raw_reference(loaded, prompt, config) -> RawGenerationOutput
+verified_backend(loaded) -> SimpleNamespace
+generate_raw_reference(loaded, prompt, config, *, backend=None) -> RawGenerationOutput
 materialize_generation(raw, loaded, prompt, config) -> GenerationResult
 generate_reference(loaded, prompt, config) -> GenerationResult
 ```
@@ -258,8 +259,11 @@ Callers must serialize access and avoid concurrently mutating model/input object
 
 The raw result owns device sequences, its fresh cache and native configuration.
 Raw generation does no `.cpu()`, `.tolist()`, output slicing, decoding or record
-serialization. It includes validation, dependency/import checks and cache/config
-construction; any future interval timing that entire operation must say so.
+serialization. It includes validation and cache/config construction; any interval
+timing that entire operation must say so. By default it also checks the installed
+packages and import origins. Only a timed caller passes `backend`: it calls
+`verified_backend(loaded)` for each request before its clock starts, which runs the same
+check and raises the same `ENVIRONMENT_MISMATCH`.
 Synchronization and measurements are not implemented here. After timing,
 materialization checks integer `[1,P+g]` output, exact prompt prefix, vocabulary
 membership and `1 <= g <= G`, then extracts `sequence_ids[P:]`. Prompt IDs are
@@ -387,8 +391,9 @@ pinned cache API and says nothing about pretrained parity.
 `tests/gpu/test_reference_cache.py` is opt-in with `VORTEX_GPU_CACHE_PROBE=1`. It
 also needs the controls in the [GPU harness guide](../tests/gpu/README.md), with one
 exception: point `VORTEX_GPU_CACHE` at the populated asset cache from an earlier
-parity capture. The capture itself still needs a fresh, nonexistent directory. Run
-the probe alone:
+parity capture. The capture itself still needs a fresh, nonexistent directory. The
+probe compares its token IDs with that capture and saves
+[one line for each prompt](../tests/gpu/README.md#cache-check-after-a-capture). Run it alone:
 
 ```sh
 python -B -m unittest discover -s tests/gpu -p "test_reference_cache.py" -v

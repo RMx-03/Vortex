@@ -180,6 +180,19 @@ class ReferenceGenerationTests(unittest.TestCase):
         self.assertEqual(result.generated_ids, (21, 22))
         self.assertEqual((result.stop_reason, result.reached_limit), ("limit", True))
 
+    def test_supplied_backend_skips_the_package_check(self):
+        raw_call = lambda **kwargs: generation.generate_raw_reference(
+            self.b.loaded, self.b.prompt, self.b.cfg, **kwargs)
+        changed = generation.ReferenceGenerationError("ENVIRONMENT_MISMATCH")
+        with patch.object(generation, "_dependencies", side_effect=changed):
+            for operation in (raw_call, self.b.run, lambda: generation.verified_backend(self.b.loaded)):
+                self.assert_code("ENVIRONMENT_MISMATCH", operation)
+        self.assertEqual(self.b.calls, [])
+        backend = generation.verified_backend(self.b.loaded)
+        with patch.object(generation, "_dependencies", side_effect=AssertionError("checked again")) as check:
+            raw_call(backend=backend)
+        check.assert_not_called()
+
     def test_raw_ids_survive_decoding_with_separate_display_text(self):
         self.b.outputs = [21, 151645]
         result = self.b.run()

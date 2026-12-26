@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from vortex.executor.reference_config import MODEL_ID, REVISION, ReferenceConfig
 from vortex.executor.reference_generation import (
     GenerationResult, ReferenceGenerationError, generate_raw_reference, generate_reference,
-    materialize_generation,
+    materialize_generation, verified_backend,
 )
 from vortex.executor.reference_loading import (
     SYNTHETIC_PROMPTS, LoadedReference, PreparedPrompt, ReferenceLoadingError, load_reference, prepare_prompt,
@@ -171,10 +171,32 @@ def _device_memory(loaded: LoadedReference) -> dict[str, int] | None:
     return {"free_bytes": free, "total_bytes": total}
 
 
+def _host_state() -> dict[str, object]:
+    """Processor model, logical CPU count and 1-minute load average; null means unavailable."""
+    models = set()
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="ascii").splitlines():
+            key, _, value = line.partition(":")
+            if key.strip() == "model name":
+                models.add(value.strip())
+    except (OSError, ValueError):
+        models.clear()  # Not Linux, or not readable as the expected text.
+    model = models.pop() if len(models) == 1 else None
+    try:
+        load = os.getloadavg()[0]
+    except (AttributeError, OSError):  # Windows has no load average.
+        load = None
+    # Linux itself prints "unknown" when the processor reports no name.
+    return {"cpu_model": None if model in ("", "unknown") else model,
+            "logical_cpus": os.cpu_count(), "load_average_1m": load}
+
+
 def _measure_trial(loaded: LoadedReference, prompt: PreparedPrompt,
                    config: ReferenceConfig) -> tuple[TrialMeasurement, GenerationResult]:
-    raw, timing = measure_generation(lambda: generate_raw_reference(loaded, prompt, config),
-                                     device=loaded.device, clock=time.perf_counter)
+    backend = verified_backend(loaded)  # Every trial is checked, but before its clock starts.
+    raw, timing = measure_generation(
+        lambda: generate_raw_reference(loaded, prompt, config, backend=backend),
+        device=loaded.device, clock=time.perf_counter)
     cache = weakref.ref(raw.past_key_values)
     try:
         result = materialize_generation(raw, loaded, prompt, config)
@@ -196,7 +218,7 @@ def _measure_workload(workload: dict[str, object], loaded: LoadedReference, conf
     draft returns a new incomplete schema-1 manifest for each attempt.
     """
     def emit(kind: str, **fields: object) -> None:
-        print(json.dumps({"measurement_schema_version": 1, "kind": kind, "workload": workload["id"],
+        print(json.dumps({"measurement_schema_version": 2, "kind": kind, "workload": workload["id"],
                           **fields}, sort_keys=True, ensure_ascii=True, allow_nan=False), flush=True)
 
     measured: list[TrialMeasurement] = []
@@ -204,7 +226,7 @@ def _measure_workload(workload: dict[str, object], loaded: LoadedReference, conf
     schedule = [("warmup", index + 1) for index in range(WARMUP_TRIALS)]
     schedule += [("measured", index + 1) for index in range(MEASURED_TRIALS)]
     for phase, index in schedule:
-        record, memory, code = draft(), None, None
+        record, host, memory, code = draft(), _host_state(), None, None
         try:
             if prompt is None:
                 prompt = prepare_prompt(loaded, workload["messages"], config)
@@ -223,7 +245,9 @@ def _measure_workload(workload: dict[str, object], loaded: LoadedReference, conf
         validate_manifest(record)
         if phase == "measured":
             measured.append(trial)
-        emit("trial", phase=phase, index=index, error_code=code, device_memory_before=memory,
+        emit("trial", phase=phase, index=index, error_code=code, host_before=host,
+             device_memory_before=memory,
+             attention_implementation=loaded.model.config._attn_implementation,
              measurement=trial.as_record(), manifest=record)
         if failure is not None:
             break

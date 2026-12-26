@@ -105,12 +105,31 @@ venv interpreters are checked against their resolved regular executable. Use
 one approval for primary and replay, bound to the new reviewed source SHA and
 the actual session. A missing or incompatible gate fails BLOCKED.
 For historical evidence, use the original reviewed source SHA for read-only reopen.
+The same applies to measurement bundles with `measurement_schema_version` 1.
 
 After all prerequisites and controls are approved, use the exact environment's
 Python executable with the discovery command above. It runs one real capture
 test alongside CPU fixtures. Zero actual GPU tests or a skip is NOT VERIFIED.
 A successful capture test still leaves export/readback, independent evidence
 review and human golden approval pending.
+
+## Cache check after a capture
+
+`test_reference_cache.py` generates each prompt again, inspects one prefill and one decode
+forward, and compares the token IDs with captures `A1`, `B1` and `C1`. It uses the only
+complete capture under `VORTEX_GPU_PRIVATE_ROOT` and refuses a missing, second, damaged or
+different-source capture before it loads the model. The
+[workflow](../../docs/reference-gpu-workflow.md#4-check-correctness) gives the command and
+the codes.
+
+Each prompt leaves one synced JSON line in a new owner-only file,
+`cache-check-<session>.jsonl`, under the private root. The line is saved before the
+comparison is judged, so a mismatch keeps it. It holds:
+
+- source SHA, session, capture session, prompt ID and error code;
+- prompt, generated and cache lengths;
+- layers, K/V shape, dtype, device and payload bytes after each forward;
+- the result of each comparison, but no token IDs.
 
 ## Execution and supervision
 
@@ -136,7 +155,8 @@ qualifies imports, actual hardware and a tiny random FP16/eager forward/cache
 transition before acquiring exactly the seven immutable Qwen assets. Acquisition
 and streaming verification are separate from pretrained model loading. The
 guarded loader rechecks every asset, then loads offline with no remote code or
-pickle. Subsequent native operations run with network access blocked.
+pickle. The load record holds the attention setting read from the loaded model.
+Subsequent native operations run with network access blocked.
 
 The primary process loads one model and captures
 `A1,A2,A3,B1,B2,B3,C1,C2,C3`. It exits and is reaped before a new offline

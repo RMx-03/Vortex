@@ -190,14 +190,20 @@ class WhitelistTests(ExportCase):
                   (trial, ("measurement", "useful_tokens_per_second"), 99.0),
                   (trial, ("measurement", "useful_tokens"), 2), (trial, ("measurement", "timing"), None),
                   (trial, ("measurement", "timing", "wall_seconds"), 0.0),
-                  (trial, ("measurement_schema_version",), 2), (trial, ("kind",), "event"),
+                  (trial, ("measurement_schema_version",), 1), (summary, ("measurement_schema_version",), 1),
+                  (trial, ("kind",), "event"),
                   (trial, ("workload",), "D"), (trial, ("workload",), "B"), (trial, ("index",), 2),
                   (trial, ("phase",), "warmup"), (trial, ("error_code",), "OUT_OF_MEMORY"),
                   (trial, ("device_memory_before",), {"free_bytes": "x", "total_bytes": 1}),
                   (trial, ("manifest", "provenance", "session_id"), OTHER_UUID),
                   (summary, ("session_id",), OTHER_UUID), (summary, ("complete",), False),
                   (summary, ("completed",), 4), (summary, ("error_code",), "OUT_OF_MEMORY"),
-                  (summary, ("aggregate_useful_tokens_per_second",), 99.0)]
+                  (summary, ("aggregate_useful_tokens_per_second",), 99.0),
+                  (trial, ("attention_implementation",), "sdpa"), (trial, ("attention_implementation",), None),
+                  (trial, ("host_before",), None), (trial, ("host_before", "hostname"), "x")]
+        cases += [(trial, ("host_before", field), value) for field, values in (
+            ("cpu_model", ("", " padded", "two\nlines", "x" * 129, 85)), ("logical_cpus", (0, True, 2.0, "2")),
+            ("load_average_1m", (-.1, True, 1, "0.41"))) for value in values]
         for index, path, value in cases:
             def change(record):
                 for key in path[:-1]:
@@ -205,6 +211,31 @@ class WhitelistTests(ExportCase):
                 record[path[-1]] = value
             with self.subTest(path=path, value=value):
                 self.export_changed(index, change, "RECORD_INVALID")
+
+    def test_missing_trial_context_is_refused(self):
+        for path in (("host_before",), ("attention_implementation",), ("host_before", "cpu_model"),
+                     ("host_before", "logical_cpus"), ("host_before", "load_average_1m")):
+            def remove(record):
+                for key in path[:-1]:
+                    record = record[key]
+                del record[path[-1]]
+            with self.subTest(path=path):
+                self.export_changed(2, remove, "RECORD_INVALID")
+
+    def test_unavailable_host_values_and_a_refused_attention_setting_are_kept(self):
+        host = runner.Host()
+        host.cpuinfo = host.cpus = host.load = None
+        lines = run_records(host)
+        export.export_run(lines, self.bundle)
+        self.assertEqual(self.saved(), lines)
+        self.assertEqual(set(lines[0]["host_before"].values()), {None})
+
+        host = runner.Host()
+        host.model.config._attn_implementation = "sdpa"
+        lines = run_records(host)
+        self.bundle = self.root / "refused-attention"
+        self.refused("SERIES_INCOMPLETE", lambda: export.export_run(lines, self.bundle))
+        self.assert_incomplete("SERIES_INCOMPLETE", lines)
 
     def test_stale_manifest_is_refused_by_the_existing_validator(self):
         self.lines[2]["manifest"]["config_sha256"] = "0" * 64
@@ -245,8 +276,12 @@ class WhitelistTests(ExportCase):
         for value in values:
             def platform(record):
                 record["manifest"]["numerical"]["environment"]["platform"] = value
+
+            def processor(record):
+                record["host_before"]["cpu_model"] = value
             with self.subTest(value=value):
                 self.export_changed(0, platform, "PRIVATE_DATA")
+                self.export_changed(0, processor, "PRIVATE_DATA")
 
         def output(record):
             record["manifest"]["outputs"]["raw_text"] = "see /home/alice/runs"
@@ -276,6 +311,7 @@ class WhitelistTests(ExportCase):
                 rendered_prompt=rendered, rendered_sha256=hashlib.sha256(rendered.encode()).hexdigest())
             line["manifest"]["outputs"].update(raw_text=texts[index % len(texts)])
             resign(line["manifest"])
+        self.assertEqual(self.lines[0]["host_before"]["cpu_model"], "Intel(R) Xeon(R) CPU @ 2.00GHz")
         # A user name can also be a prompt word, and root names nobody.
         with patch.dict(os.environ, USER="vortex", USERNAME="root"):
             export.export_run(self.lines, self.bundle)

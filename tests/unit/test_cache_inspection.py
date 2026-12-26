@@ -2,11 +2,16 @@
 
 from dataclasses import astuple, replace
 import gc
+import importlib.util
+import json
 import math
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -15,6 +20,7 @@ import weakref
 import test_reference_generation as fixtures
 
 from vortex.executor import cache_inspection as inspection
+from vortex.executor import reference_loading as loading
 from vortex.executor.reference_config import MODEL_ID, REVISION, ReferenceConfig
 from vortex.executor.reference_generation import ReferenceGenerationError
 
@@ -292,6 +298,126 @@ class CacheInspectionTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn("OK (skipped=1)", run.stderr)
                 self.assertIn("NOT VERIFIED", run.stderr)
+
+
+class GPUCacheCheckTests(unittest.TestCase):
+    """The real gated check above doubles and a synthetic capture, never pretrained evidence."""
+
+    CAPTURED = (10, 151645)  # Every prompt's output in the harness's synthetic capture.
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        source = ROOT / "tests/gpu/test_reference_cache.py"
+        paths = [str(source.parent), *(str(ROOT / name) for name in ("benchmarks", "scripts", "src"))]
+        for context in (patch.object(sys, "path", paths + sys.path), patch.dict(os.environ, {
+                "VORTEX_GPU_CACHE_PROBE": "1", "VORTEX_GPU_SOURCE_SHA": "a" * 40})):
+            context.start()
+            self.addCleanup(context.stop)
+        spec = importlib.util.spec_from_file_location("gpu_reference_cache", source)
+        self.gpu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.gpu)
+
+    def capture(self):
+        result, _ = self.gpu.harness.CaptureSessionTests().simulate(self.root)
+        self.assertEqual(result["status"], "CAPTURED_UNREVIEWED_EXPORT_PENDING")
+        return Path(result["capture_directory"])
+
+    def check(self, outputs=CAPTURED, predictions=CAPTURED, failure=None):
+        """Run the GPU test on doubles; return its result, its saved lines and the loader double."""
+        base = CacheInspectionTests()
+        base.use("t4-fp16", tokens=predictions * 3)
+        prompt = replace(base.prompt, input_ids=fixtures.Tensor([[1, 2, 3]], device="cuda:0"),
+                         prompt_token_ids=(1, 2, 3))
+
+        def generate(**kwargs):
+            if failure:
+                raise failure
+            cache = kwargs["past_key_values"]
+            cache.length = 3 + len(outputs) - 1
+            return SimpleNamespace(past_key_values=cache,
+                                   sequences=fixtures.Tensor([[1, 2, 3, *outputs]], device="cuda:0"))
+        base.model.generate = generate
+        paths, result = {"root": self.root, "cache": self.root / "cache"}, unittest.TestResult()
+        with fixtures.Boundary().installed(), \
+                patch.object(inspection, "_dependencies", return_value=SimpleNamespace(DynamicCache=Cache)), \
+                patch.object(loading, "prepare_prompt", return_value=prompt), \
+                patch.multiple(self.gpu.harness, checked_controls=lambda environment: (paths, {}),
+                    require_worker_path=lambda environment: None, asset_inventory=lambda state, offline: None,
+                    native_preflight=lambda paths, approval, source, state: state.update(config=base.loaded.config)), \
+                patch.object(self.gpu.harness, "guarded_load", return_value=base.loaded) as load:
+            self.gpu.GPUCacheProbeTests("test_pretrained_prefill_and_decode_cache").run(result)
+        self.assertEqual((result.testsRun, result.skipped), (1, []))
+        (path,) = self.root.glob("cache-check-*.jsonl")
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        data = path.read_bytes()
+        path.unlink()
+        self.assertNotIn(b"151645", data, "a token ID was saved")
+        lines = [json.loads(line) for line in data.splitlines()]
+        for line in lines:
+            self.assertEqual(line.keys(), set(self.gpu.FIELDS))
+            self.assertEqual(line["source_sha"], os.environ["VORTEX_GPU_SOURCE_SHA"])
+        self.assertEqual(len({line["session_id"] for line in lines}), 1)
+        return result, lines, load
+
+    def test_every_prompt_is_compared_with_the_capture_and_leaves_one_line(self):
+        capture = self.capture()
+        result, lines, _ = self.check()
+        self.assertEqual((result.failures, result.errors), ([], []))
+        self.assertEqual([line["workload"] for line in lines], ["A", "B", "C"])
+        for line in lines:
+            self.assertEqual((line["capture_session_id"], line["error_code"]), (capture.parent.name, None))
+            self.assertEqual((line["prompt_length"], line["generated_length"], line["generation_cache_length"]),
+                             (3, 2, 4))
+            for name, first, positions in (("prefill", 0, 3), ("decode", 3, 4)):
+                self.assertEqual(line[name], {"first_position": first, "sequence_length": positions, "layers": 28,
+                    "kv_shape": [1, 8, positions, 128], "dtype": "float16", "device": "cuda:0",
+                    "payload_bytes": positions * 112 * 1024})
+            self.assertEqual(set(line["matches"].values()), {True})
+
+    def test_mismatch_with_the_capture_fails_and_keeps_every_line(self):
+        self.capture()
+        # The first case agrees with itself, so only the captured IDs can expose it.
+        for outputs, predictions, failed in (
+                ((20, 151645), (20, 151645), {"generated_ids", "first_prediction"}),
+                (self.CAPTURED, (10, 22), {"second_prediction"})):
+            with self.subTest(failed=failed):
+                result, lines, _ = self.check(outputs, predictions)
+                self.assertEqual((len(result.failures), result.errors), (3, []))
+                self.assertEqual([line["workload"] for line in lines], ["A", "B", "C"])
+                for line, (_, report) in zip(lines, result.failures, strict=True):
+                    self.assertEqual({name for name, matched in line["matches"].items() if not matched}, failed)
+                    self.assertNotIn("151645", report)
+
+    def test_failed_generation_keeps_a_line_with_its_code(self):
+        self.capture()
+        result, lines, _ = self.check(failure=RuntimeError("sensitive"))
+        self.assertEqual((result.failures, len(result.errors)), ([], 3))
+        self.assertEqual([(line["workload"], line["error_code"], line["matches"]) for line in lines],
+                         [(name, "GENERATION_FAILED", None) for name in "ABC"])
+
+    def test_without_one_usable_capture_nothing_loads_and_a_line_says_why(self):
+        def refused(code):
+            result, lines, load = self.check()
+            self.assertEqual((result.failures, len(result.errors)), ([], 1))
+            self.assertIn(code, result.errors[0][1])
+            self.assertEqual([(line["error_code"], line["workload"], line["matches"]) for line in lines],
+                             [(code, None, None)])
+            load.assert_not_called()
+
+        refused("CAPTURE_MISSING")
+        capture = self.capture()
+        with patch.dict(os.environ, VORTEX_GPU_SOURCE_SHA="b" * 40):
+            refused("CAPTURE_SOURCE")
+        second = Path(shutil.copytree(capture.parent, self.root / "second"))
+        refused("CAPTURE_AMBIGUOUS")
+        # An attempt that never completed is not a candidate.
+        (second / "capture/capture.COMPLETE").unlink()
+        self.assertTrue(self.check()[0].wasSuccessful())
+        (capture / "manifests/A1.json").write_bytes(b"{}")
+        refused("CAPTURE_INVALID")
 
 
 if __name__ == "__main__":
