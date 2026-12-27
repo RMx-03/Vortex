@@ -198,6 +198,14 @@ python -B -m unittest discover -s tests/gpu -p "test_baseline_measurement.py" -v
 
 It times the load from the verified local cache, runs both series for all three workloads and checks that queued device work finishes inside the interval. The load record is the first line of the file for workload A. Each line is synced, as it is printed, to a new owner-only file under `VORTEX_GPU_PRIVATE_ROOT`, so a later crash of the process does not lose earlier attempts. Losing the machine can still lose that disk. The test passes only when all five measured trials of every series succeed and the driver gave each GPU value at least once. The last check comes after every record is saved. A series that stops after three or four still leaves its records for review.
 
+After every measured trial except the last, the test waits until the operator confirms a checked copy of all lines so far in their own private storage. It also waits before the first measured trial of each series, so that every measured trial starts after a wait. That makes 35 waits in a full run. Each wait ends only when a receipt file holds the SHA-256 of those exact lines. After 10 minutes the test stops with `COPY_NOT_CONFIRMED`, before the next attempt. A series that stops this way has no summary line. The [workflow](reference-gpu-workflow.md#copy-the-records-after-each-measured-trial) gives the steps. The wait has no off switch in this test. `run_baseline.py --measure` alone never waits.
+
+The waits are outside every interval, but they change what the trials measure. During a wait the GPU is idle, so it cools down and can lower its clock, and the processor's caches lose their content. Every measured trial therefore starts from an idle state, not directly after another trial or warmup. The waits also differ in length, because a person ends them.
+
+The existing readings show part of this. `readings_before` holds the GPU clock, the temperature and the throttle reasons at the start, and the idle reason can be among them. The manifest timestamp is taken after the wait, so the difference between two timestamps includes it. No reading shows how fast the clock rises inside the interval.
+
+Do not pool or compare these timings with timings of a run without such waits, including runs made before this rule was in the test. The records have no field for the waits. Use `source_sha` and the timestamps to tell the runs apart.
+
 ## Evidence and publication
 
 No speedup, supported capacity or numerical result is asserted by this protocol. Retain raw events, manifests, output checks and environment records in operator-controlled private storage. Only separately approved sanitized evidence may be published, following the [results policy](../results/README.md); current policy permits only its README under `results/`.

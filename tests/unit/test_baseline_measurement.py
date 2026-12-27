@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import replace
+import hashlib
 import importlib.util
 import io
 import json
@@ -924,36 +925,114 @@ class GPUHarnessTests(unittest.TestCase):
             spec.loader.exec_module(gpu)
         return gpu
 
-    def test_real_gpu_test_saves_the_load_first_and_both_series_of_each_workload(self):
+    def run_gpu_test(self, host, root, confirm):
+        """Run the real GPU test on the simulated host; confirm is the operator, at each poll of a wait."""
+        result, now = unittest.TestResult(), [0]
+
+        def preflight(paths, approval, source, state):
+            state.update(config=host.loaded.config, determinism=host.determinism, torch=host.torch)
+
+        def sleep(seconds):
+            now[0] += seconds
+            host.gpu.now += HOST_COST  # A wait inside an interval would lengthen it.
+            confirm(max(root.glob("copy-*.jsonl")))
+        clock = SimpleNamespace(perf_counter=object(), monotonic=lambda: now[0], sleep=sleep)
         with patch.object(sys, "path", [str(ROOT / "benchmarks"), *sys.path]), \
                 patch.dict(os.environ, {"VORTEX_GPU_MEASURE": "1", "VORTEX_GPU_SOURCE_SHA": "a" * 40}):
             gpu = self.gpu_module()
             import run_baseline
-            for missing in (None, "nvmlDeviceGetTemperature"):
-                host, result = Host(), unittest.TestResult()
-                host.driver.answers.pop(missing, None)
+            with host.session(run_baseline), patch.object(gpu, "time", clock), \
+                    patch.multiple(gpu.harness, native_preflight=preflight,
+                        checked_controls=lambda env: (dict.fromkeys(("root", "cache"), root), {}),
+                        require_worker_path=lambda env: None, asset_inventory=lambda state, offline: None), \
+                    patch.object(gpu.harness, "guarded_load", return_value=host.loaded) as load, \
+                    patch.object(gpu.GPUMeasurementTests, "check_interval_waits_for_queued_work"):
+                gpu.GPUMeasurementTests("test_load_and_two_series_of_fresh_cache_trials").run(result)
+        self.assertIs(load.call_args.kwargs["clock"], clock.perf_counter)
+        self.assertEqual((result.testsRun, result.skipped), (1, []))
+        return result, [path.read_bytes() for path in sorted(root.glob("measurement-*.jsonl"))]
 
-                def preflight(paths, approval, source, state):
-                    state.update(config=host.loaded.config, determinism=host.determinism, torch=host.torch)
-                with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory, \
-                        host.session(run_baseline), \
-                        patch.multiple(gpu.harness, native_preflight=preflight,
-                            checked_controls=lambda env: (dict.fromkeys(("root", "cache"), Path(directory)), {}),
-                            require_worker_path=lambda env: None, asset_inventory=lambda state, offline: None), \
-                        patch.object(gpu.harness, "guarded_load", return_value=host.loaded) as load, \
-                        patch.object(gpu.GPUMeasurementTests, "check_interval_waits_for_queued_work"):
-                    gpu.GPUMeasurementTests("test_load_and_two_series_of_fresh_cache_trials").run(result)
-                    files = [[json.loads(line) for line in path.read_bytes().splitlines()]
-                             for path in sorted(Path(directory).glob("measurement-*.jsonl"))]
-                    self.assertEqual((result.testsRun, result.skipped, result.errors), (1, [], []))
-                    self.assertIs(load.call_args.kwargs["clock"], gpu.time.perf_counter)
-                    series = (["trial"] * 7 + ["summary"]) * 2
-                    self.assertEqual([[line["kind"] for line in lines] for lines in files],
-                                     [["load", *series], series, series])
-                    # A driver that never gives one value fails the test, but only after every record is saved.
-                    self.assertEqual(len(result.failures), 0 if missing is None else 1, result.failures)
-                    if missing:
-                        self.assertIn("gpu_temperature_celsius", result.failures[0][1])
+    def test_real_gpu_test_saves_the_load_first_and_both_series_of_each_workload(self):
+        for missing in (None, "nvmlDeviceGetTemperature"):
+            host, copies = Host(), []
+            host.driver.answers.pop(missing, None)
+
+            def confirm(request):
+                copies.append(request.read_bytes())
+                request.with_suffix(".sha256").write_bytes(hashlib.sha256(copies[-1]).hexdigest().encode() + b"\n")
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                result, files = self.run_gpu_test(host, Path(directory), confirm)
+                self.assertEqual(result.errors, [])
+                lines = [list(map(json.loads, data.splitlines())) for data in files]
+                series = (["trial"] * 7 + ["summary"]) * 2
+                self.assertEqual([[line["kind"] for line in item] for item in lines],
+                                 [["load", *series], series, series])
+                # A driver that never gives one value fails the test, but only after every record is saved.
+                self.assertEqual(len(result.failures), 0 if missing is None else 1, result.failures)
+                if missing:
+                    self.assertIn("gpu_temperature_celsius", result.failures[0][1])
+                # One copy before each measured trial, and one before each series after the first.
+                starts = range(1, 49, 8)  # Lines saved before each series.
+                self.assertEqual([len(copy.splitlines()) for copy in copies],
+                                 [start + done for start in starts for done in (0, 2, 3, 4, 5, 6)][1:])
+                self.assertTrue(all(b"".join(files).startswith(copy) for copy in copies))
+                self.assertEqual({line["measurement"]["timing"]["wall_seconds"]
+                                  for item in lines for line in item if line["kind"] == "trial"},
+                                 {2.25, 2.25 + 4 * HOST_COST})
+
+    def test_unconfirmed_copy_stops_before_the_next_trial_and_keeps_every_record(self):
+        host, receipts = Host(), []
+
+        def confirm(request):
+            if len(receipts) < 4:
+                receipts.append(hashlib.sha256(request.read_bytes()).hexdigest().encode())
+            request.with_suffix(".sha256").write_bytes(receipts[-1])  # Later requests get this old receipt.
+        with tempfile.TemporaryDirectory() as directory:
+            result, files = self.run_gpu_test(host, Path(directory), confirm)
+            self.assertEqual((len(result.errors), result.failures), (1, []))
+            self.assertIn("COPY_NOT_CONFIRMED", result.errors[0][1])
+            lines = list(map(json.loads, b"".join(files).splitlines()))
+            self.assertEqual([(line["kind"], line.get("phase"), line.get("index")) for line in lines],
+                             [("load", None, None), ("trial", "warmup", 1), ("trial", "warmup", 2),
+                              *(("trial", "measured", index) for index in range(1, 5))])
+            self.assertTrue(all(line["manifest"]["complete"] for line in lines[1:]))
+            self.assertEqual((host.attempts, len(list(Path(directory).glob("copy-*.jsonl")))), (6, 5))
+
+    def test_only_a_receipt_for_the_exact_lines_releases_the_run(self):
+        gpu = self.gpu_module()
+        earlier, last = (json.dumps({"kind": "trial", "phase": "measured", "index": index}).encode() + b"\n"
+                         for index in (1, 2))
+        right, stale, early = (hashlib.sha256(data).hexdigest().encode()
+                               for data in (earlier + last, earlier, earlier + last + last))
+        limit = gpu.COPY_SECONDS
+        for name, receipts, waited in (("right", {0: right}, 0), ("late", {limit: right}, limit),
+                                       ("corrected", {0: stale, 5: right}, 5), ("missing", {}, None),
+                                       ("empty", {0: b""}, None), ("stale", {0: stale}, None),
+                                       ("early", {0: early}, None), ("cut off", {0: right[:-1]}, None)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                root, now = Path(directory), [0]
+                (root / "measurement-s-A.jsonl").write_bytes(earlier + last)
+                # Another session in the same root, with a receipt that would be right here.
+                (root / "measurement-t-A.jsonl").write_bytes(last)
+                (root / "copy-t-02.sha256").write_bytes(right)
+
+                def arrive():
+                    if now[0] in receipts:
+                        (root / "copy-s-02.sha256").write_bytes(receipts[now[0]])
+
+                def sleep(seconds):
+                    now[0] += seconds
+                    arrive()
+                arrive()
+                with patch.object(gpu, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)):
+                    if waited is None:
+                        with self.assertRaisesRegex(gpu.harness.Blocked, "^COPY_NOT_CONFIRMED$"):
+                            gpu.wait_for_copy(root, "s")
+                    else:
+                        gpu.wait_for_copy(root, "s")
+                self.assertEqual(now[0], limit if waited is None else waited)
+                self.assertEqual((root / "copy-s-02.jsonl").read_bytes(), earlier + last)
+                self.assertEqual((root / "measurement-s-A.jsonl").read_bytes(), earlier + last)
 
     def test_gpu_evidence_is_synced_per_record_to_a_new_private_file(self):
         gpu = self.gpu_module()

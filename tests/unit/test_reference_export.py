@@ -585,6 +585,15 @@ class StorageFailureTests(ExportCase):
                 else:
                     self.assertEqual((status, result["error_code"]), (3, "CHECKSUM_MISMATCH"))
 
+    def test_lines_so_far_make_a_checked_bundle(self):
+        # Two warmups, five measured trials, a finished workload, and the start of the next one.
+        for count, code in ((3, "SERIES_INCOMPLETE"), (8, "SERIES_INCOMPLETE"), (17, None), (19, "SERIES_INCOMPLETE")):
+            with self.subTest(count=count):
+                self.bundle = self.root / f"copy-{count}"
+                status, report = self.run_main(io.BytesIO(encoded(self.all[:count])), "--destination", self.bundle)
+                self.assertEqual((status, report.get("error_code")), (0 if code is None else 3, code))
+                self.assertEqual(self.saved(), self.all[:count])
+
     def test_marker_alone_cannot_make_an_incomplete_series_complete(self):
         self.refused("SERIES_INCOMPLETE", lambda: export.export_run(self.lines[:7], self.bundle))
         digest = hashlib.sha256((self.bundle / SUMS).read_bytes()).hexdigest()

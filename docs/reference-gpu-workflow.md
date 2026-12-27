@@ -11,7 +11,7 @@ flowchart TD
     A[1. Check the free session] -->|suitable T4| B[2. Check out the reviewed source SHA]
     B --> C[3. Build the locked environment]
     C --> D[4. Capture and compare reference tokens]
-    D --> E[5. Run timed trials]
+    D --> E[5. Run timed trials, copy after each one]
     E --> F[6. Export a checksummed private bundle]
     F --> G[7. Download the copy and verify it]
     A -->|no suitable GPU| X[Defer]
@@ -191,12 +191,19 @@ independent review and received human approval.
 
 ## 5. Run the timed trials
 
-Use the same session, approval and asset cache:
+Use the same session, approval and asset cache. The run waits for you after every measured
+trial, so start it in the background. The cells for the copies can then run beside it:
 
 ```sh
 cd "$SRC"
-VORTEX_GPU_EXECUTE=1 VORTEX_GPU_MEASURE=1 "$PYTHON" -B -m unittest discover -s tests/gpu -p "test_baseline_measurement.py" -v
+VORTEX_GPU_EXECUTE=1 VORTEX_GPU_MEASURE=1 nohup timeout --kill-after=30 5400 "$PYTHON" -B -m unittest discover -s tests/gpu -p "test_baseline_measurement.py" -v \
+  > "$RUN/timed-run.txt" 2>&1 < /dev/null &
 ```
+
+`timeout` ends the whole run after 5400 seconds and leaves no code in the log. Use a lower
+value if less of the approved time is left. The run waits for 35 copies, so with 5400 seconds each
+copy must take about 2 minutes on average. The result of the test is in `timed-run.txt`, not
+in the output of the cell.
 
 The model loads once, and that load is timed. Each workload then runs two series, one for
 generation and one from prompt to text, each with two warmups and five measured trials. The
@@ -208,11 +215,62 @@ Export the files after a failure too. The
 [benchmark protocol](benchmarks.md#sequential-reference-measurement) defines the intervals,
 the fields and the failure codes.
 
-The synced files are only on the session's disk. As trials finish, download the growing
-`measurement-*.jsonl` files from the provider's file pane. **NOT VERIFIED:** whether each
-pane can show and download a file while the cell runs. These early copies have no checksums.
-Checksums and the verified copy come only in steps 6 and 7, so losing the session loses
-every trial that you have not downloaded.
+### Copy the records after each measured trial
+
+The synced files are only on the session's disk. A checked copy must be in your own private
+storage before the next trial starts, so the run waits 35 times: after every measured trial
+except the last, and before the first measured trial of each series. The last trial is
+covered by steps 6 and 7. This wait has no off switch.
+
+At each wait the run writes all lines so far to `copy-<session>-<lines>.jsonl` under
+`VORTEX_GPU_PRIVATE_ROOT`. Look at the state of the run:
+
+```sh
+ls -tr "$VORTEX_GPU_PRIVATE_ROOT"
+tail -n 5 "$RUN/timed-run.txt"
+```
+
+The test has ended when the log shows `OK` or `FAILED`, or when the time limit has passed.
+Before that, the run waits when the last file in the list is a `copy-*.jsonl` file. If a
+`.sha256` file stays last for more than a minute, the receipt was wrong. Enter the right one.
+
+Download that copy file. On your own computer, move it to private storage and make a bundle
+from it there. `$NewPrivateBundle` must be a new absolute path each time, and its parent must
+exist. Run this in a checkout of the same source SHA. The exporter needs Python 3.11 or later
+and no packages. `cmd` gives it the exact bytes, which a PowerShell pipeline can change:
+
+```powershell
+Move-Item -LiteralPath $DownloadedCopy -Destination $PrivateCopy
+cmd /c "python -B scripts/export_reference_run.py --destination ""$NewPrivateBundle"" < ""$PrivateCopy"""
+(Get-FileHash -Algorithm SHA256 -LiteralPath $PrivateCopy).Hash.ToLower()
+```
+
+The exporter must report `SERIES_INCOMPLETE`, which is normal for an unfinished run, or
+`"complete": true`, which the lines up to the end of a workload give. After
+`DESTINATION_INVALID`, choose a new folder and repeat the last two commands. After any other
+result, download the file again. `PRIVATE_DATA` can also mean that the name of your computer or
+account is a word in the metadata.
+
+The printed digest is the receipt. Enter it in the session:
+
+```sh
+DIGEST=REPLACE_WITH_DIGEST_FROM_YOUR_COMPUTER
+REQUEST="$(ls -tr "$VORTEX_GPU_PRIVATE_ROOT"/copy-*.jsonl | tail -n 1)"
+echo "$DIGEST" > "${REQUEST%.jsonl}.sha256"
+```
+
+The digest proves that the file reached your computer, so never calculate it in the session.
+The run continues within about a second, and only when the receipt is the SHA-256 of the exact
+lines that it waits for. It ignores a wrong or old receipt, so you can correct a mistake. After
+10 minutes without the right receipt, the test stops with `COPY_NOT_CONFIRMED` in
+`timed-run.txt`. All earlier records stay. Export them with step 6.
+
+Keep the session idle between a receipt and the next copy file, because other work can slow
+the trial. The pauses also change the timings. Read
+[what they change](benchmarks.md#gpu-trials) before you compare runs.
+
+**NOT VERIFIED:** whether each provider keeps the run alive in the background and lets you
+download a file while it runs.
 
 ## 6. Export a private bundle
 
@@ -222,9 +280,9 @@ Find the session in the file names `measurement-<session>-<workload>.jsonl`:
 ls "$VORTEX_GPU_PRIVATE_ROOT"
 ```
 
-In a new cell, replace the placeholder and export the files of that session together. `ls`
-stops the cell when no file matches. The bundle directory must not exist yet, and its parent
-must.
+Wait until the test has ended. In a new cell, replace the placeholder and export the files of
+that session together. `ls` stops the cell when no file matches. The bundle directory must
+not exist yet, and its parent must.
 
 ```sh
 cd "$SRC"
