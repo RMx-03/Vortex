@@ -2,7 +2,7 @@
 
 Vortex is an experimental single-GPU inference runtime for decoder-only language models. The project explores how concurrent requests share GPU compute and memory through explicit scheduling, continuous batching, sequence lifecycle management, and KV-cache ownership.
 
-**Development scaffold complete. Phase 0 reference implementation built and synthetically verified.** The default branch contains the development scaffold. The reference implementation and qualification tooling are on [`feat/phase0-baseline`](https://github.com/RMx-03/Vortex/tree/feat/phase0-baseline). Pretrained GPU execution remains **NOT VERIFIED**, and the golden token baseline is pending. The serving runtime is planned.
+**Development scaffold complete. Phase 0 reference implementation built and run on one GPU setup.** The default branch contains the development scaffold. The reference implementation and qualification tooling are on [`feat/phase0-baseline`](https://github.com/RMx-03/Vortex/tree/feat/phase0-baseline). Phase 0 is not closed. The serving runtime is planned.
 
 ## Phase 0 reference baseline
 
@@ -14,21 +14,27 @@ Phase 0 establishes a reproducible token reference before Vortex develops its ow
 | Environment and loading | Hash-locked dependency profiles for CPython 3.11.18, explicit device and dtype selection, and fixed-revision model asset validation. |
 | Generation | Bounded non-thinking chat generation with the pinned tokenizer template. The adapter returns generated token IDs and validates request-level cache behavior. |
 | Manifests and comparison | Versioned run manifests record source, environment, inputs, and outputs. The offline comparator checks exact token IDs for compatible records. |
-| GPU qualification | An opt-in harness defines twelve real captures across primary and fresh replay processes, with nine same-prompt comparisons. Golden approval is a separate acceptance step. |
-| Benchmark infrastructure | A reference runner and fixed prompt workloads provide a starting point for controlled experiments. Performance measurements are pending. |
+| GPU qualification | An opt-in harness defines twelve real captures across primary and fresh replay processes, with nine same-prompt comparisons. It passed in three Colab T4 sessions. Golden approval is a separate acceptance step. |
+| Benchmark infrastructure | A reference runner and fixed prompt workloads provide a starting point for controlled experiments. Timed runs passed on the same T4 setup. Their numbers are private, and no performance result or comparison is published. |
 
-Read the [reference contract](https://github.com/RMx-03/Vortex/blob/573a1f3c8791c1773261c434d496a02f3ab37544/docs/reference-baseline.md), [environment and locks](https://github.com/RMx-03/Vortex/blob/573a1f3c8791c1773261c434d496a02f3ab37544/docs/reference-environment.md), [GPU harness guide](https://github.com/RMx-03/Vortex/blob/573a1f3c8791c1773261c434d496a02f3ab37544/tests/gpu/README.md), and [benchmark methodology](docs/benchmarks.md).
+Read the [reference contract](https://github.com/RMx-03/Vortex/blob/000f4b39864a6f3ea85cb04dfda6fed23c591f9f/docs/reference-baseline.md), [environment and locks](https://github.com/RMx-03/Vortex/blob/000f4b39864a6f3ea85cb04dfda6fed23c591f9f/docs/reference-environment.md), [GPU workflow](https://github.com/RMx-03/Vortex/blob/000f4b39864a6f3ea85cb04dfda6fed23c591f9f/docs/reference-gpu-workflow.md), [GPU harness guide](https://github.com/RMx-03/Vortex/blob/000f4b39864a6f3ea85cb04dfda6fed23c591f9f/tests/gpu/README.md), and [benchmark methodology](https://github.com/RMx-03/Vortex/blob/000f4b39864a6f3ea85cb04dfda6fed23c591f9f/docs/benchmarks.md).
 
 ### Verified public coverage
 
-All four Windows and Ubuntu jobs on Python 3.11 and 3.14 passed [hosted CI for the published Phase 0 commit `573a1f3`](https://github.com/RMx-03/Vortex/actions/runs/48975599351), including publication checks. Counts below are per Python version.
+All four Windows and Ubuntu jobs on Python 3.11 and 3.14 passed [hosted CI for commit `f708d01`](https://github.com/RMx-03/Vortex/actions/runs/52081989971), the last commit that changed code or tests, including publication checks. Counts below are per Python version.
 
 | Runner | CPU suite | GPU harness synthetic suite |
 | --- | --- | --- |
-| Windows | 248 passed | 56 passed, 1 intentional real-GPU skip |
-| Ubuntu | 247 passed, 1 expected Windows-only skip | 56 passed, 1 intentional real-GPU skip |
+| Windows | 352 passed, 1 expected POSIX-only skip | 57 passed, 1 intentional real-GPU skip |
+| Ubuntu | 351 passed, 2 expected Windows-only skips | 57 passed, 1 intentional real-GPU skip |
 
-Phase 0 is still in progress. The remaining acceptance work includes qualifying the target environment, running the pinned pretrained model on the T4, reproducing exact tokens in a fresh process, and approving the golden outputs. CI exercises the harness on CPU with synthetic fixtures.
+CI exercises the harness on CPU with synthetic fixtures. It never uses a GPU or the pretrained model.
+
+### GPU runs
+
+In three Colab sessions in December 2026, the locked environment, the twelve captures with a fresh-process replay, the cache check, the timed runs, and the private export passed on a Tesla T4 with driver 580.82.07 in FP16. The outputs of the first session are approved as the private reference.
+
+The evidence and the numbers are private, so a reader cannot check them. The results hold only for this exact setup. They show that the tokens repeat, not that the answers are correct. These points remain **NOT VERIFIED**: Kaggle, a free Colab session, other GPUs and driver versions, any model on Windows, the tiny random-weight CPU test, long prompts, the 32-token output limit on a GPU, the GPU library's own out-of-memory error, and time to first token.
 
 ## Intended serving architecture
 
@@ -47,13 +53,13 @@ flowchart LR
     T --> R["SSE response"]
 ```
 
-The [architecture design](https://github.com/RMx-03/Vortex/blob/573a1f3c8791c1773261c434d496a02f3ab37544/docs/architecture.md), [scheduler notes](docs/scheduler.md), and [KV-cache design](docs/kv-cache.md) describe the planned runtime. The initial scope is one node and one GPU for small open-weight models. Multi-GPU execution, disaggregated prefill, speculative decoding, training, custom CUDA kernels, and production hosting are outside the initial scope.
+The [architecture design](https://github.com/RMx-03/Vortex/blob/000f4b39864a6f3ea85cb04dfda6fed23c591f9f/docs/architecture.md), [scheduler notes](docs/scheduler.md), and [KV-cache design](docs/kv-cache.md) describe the planned runtime. The initial scope is one node and one GPU for small open-weight models. Multi-GPU execution, disaggregated prefill, speculative decoding, training, custom CUDA kernels, and production hosting are outside the initial scope.
 
 ## Roadmap
 
 | Phase | Objective | Status |
 | --- | --- | --- |
-| 0 | Establish a reproducible reference inference baseline | In progress. Implementation and synthetic verification complete. GPU qualification and golden approval pending. |
+| 0 | Establish a reproducible reference inference baseline | In progress. The reference passed on one Colab T4 setup. Final acceptance pending. |
 | 1 | Implement explicit autoregressive prefill and decode | Planned |
 | 2 | Add request and sequence lifecycle management | Planned |
 | 3 | Add admission control and scheduling across requests | Planned |
