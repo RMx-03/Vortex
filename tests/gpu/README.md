@@ -105,7 +105,7 @@ venv interpreters are checked against their resolved regular executable. Use
 one approval for primary and replay, bound to the new reviewed source SHA and
 the actual session. A missing or incompatible gate fails BLOCKED.
 For historical evidence, use the original reviewed source SHA for read-only reopen.
-The same applies to measurement bundles with `measurement_schema_version` 1.
+The same applies to measurement bundles with `measurement_schema_version` 1 or 2.
 
 After all prerequisites and controls are approved, use the exact environment's
 Python executable with the discovery command above. It runs one real capture

@@ -62,40 +62,67 @@ PYTHONHASHSEED=0 CUBLAS_WORKSPACE_CONFIG=:4096:8 python benchmarks/run_baseline.
   --profile t4-fp16 --source-sha "$(git rev-parse HEAD)" --execute --offline --measure
 ```
 
-Loading finishes before the first trial. Each workload then runs two warmups and five planned measured trials in a fixed order, each with a fresh cache.
+One process loads the model once, and the first line it prints is the [load record](#load-record). Each workload then runs two separate series, first for the interval `generate_raw_reference` and then for `prompt_to_text`. A series has two warmups and five planned measured trials in a fixed order, each with a fresh cache, and ends with its own summary. The two series share no trial, no summary and no rate.
 
 ```mermaid
 flowchart LR
     W[Two warmups] --> P[Check installed packages]
     P --> S1[Synchronize, read baseline, reset peaks]
-    S1 --> C1[Start clock]
-    C1 --> G[generate_raw_reference]
+    S1 --> B[Read processor and GPU state]
+    B --> C1[Start clock]
+    C1 --> G[Work of the interval]
     G --> S2[Synchronize]
-    S2 --> C2[Stop clock, read peaks]
-    C2 --> M[Copy IDs, decode, release cache]
+    S2 --> C2[Stop clock]
+    C2 --> A[Read processor and GPU state, then peaks]
+    A --> M[Finish work outside the interval, release cache]
     M --> R[Print trial record]
     R -->|next trial| P
 ```
 
 Warmups follow the same steps as measured trials. Their records are kept and labelled, and the summary excludes them.
 
-### Timed interval
+### Load record
+
+The load record has `kind` `load`, `measurement_schema_version`, `session_id` and four values:
+
+| Field | Meaning |
+| --- | --- |
+| `asset_source` | What the local snapshot held just before each file was requested. `local_cache` means all seven files, `partial_cache` some of them, and `first_acquisition` none. |
+| `asset_acquisition_and_verification_seconds` | Path checks, download or cache lookup, and hashing of every file. This is not model loading. |
+| `tokenizer_and_config_seconds` | Building the model and generation configuration and the tokenizer, with the tokenizer checks. |
+| `model_load_seconds` | Building the model on the CPU, reading its weights, moving it to the device and setting evaluation mode. On `cuda:0` the clock stops only after synchronization. |
+
+The three times follow each other without a gap. The environment check and the package imports come before the first one, and so does the start of CUDA. The parameter checks come after the last one.
+
+A process loads once, so each value is one sample. It shows no variation, and trials do not make it more certain. `asset_source` does not describe the operating system's file cache. Hashing reads every file just before the model load, so `model_load_seconds` usually reads weights that are already in memory. Do not present it as a cold start.
+
+### Timed intervals
+
+#### `generate_raw_reference`
 
 The interval is the whole `generate_raw_reference` call, from an idle device to observed completion. It includes work on the host that is not model execution: input and configuration validation, generation settings and cache construction, the Hugging Face generation loop, and checks of the output's shape, type, device and cache length. Do not present this interval as model or device time.
 
 The installed-package and import-origin check runs before the clock starts, in every warmup and measured trial. A changed environment therefore stops the series with `ENVIRONMENT_MISMATCH` before that trial is timed, and the failed attempt keeps its record. Other callers of `generate_raw_reference` get the same check inside the call.
 
-Loading, prompt preparation, copying token IDs to the host, validating those IDs, decoding and printing are outside the interval. Model-load time and prompt-to-text pipeline time are not measured.
+Loading, prompt preparation, copying token IDs to the host, validating those IDs, decoding and printing are outside the interval.
+
+#### `prompt_to_text`
+
+The interval starts on an idle device with the chat messages and ends, after synchronization, with the decoded text on the host. It covers prompt rendering and tokenization, the transfer of the prompt tensors, the `generate_raw_reference` call, the copy of the token IDs to the host, output slicing and decoding. The package check, the cache release and the printing stay outside.
+
+It also includes the checks that the reference makes on the way. The prompt is rendered, tokenized directly and tokenized again as a check, the IDs are validated, and the output is decoded twice, with and without special tokens. The interval therefore includes more work than a pipeline without these checks would need. It is the time of one call in one process. It has no queue, network or server, so do not call it service or serving latency.
+
+`useful_tokens_per_second` of this series divides by the whole pipeline time. It is not generation throughput.
 
 ### Trial records
 
-Each attempt prints one JSON line when it ends. The line embeds the unchanged schema-1 manifest under `manifest`, next to `measurement_schema_version`, `kind`, `workload`, `phase`, `index` and `error_code`. `measurement_schema_version` is 2. Version 1 timed the package check too, so never combine or compare its durations with version 2. The `measurement` object holds:
+Each attempt prints one JSON line when it ends. The line embeds the unchanged schema-1 manifest under `manifest`, next to `measurement_schema_version`, `kind`, `workload`, `phase`, `index` and `error_code`. `measurement_schema_version` is 3. Version 1 timed the package check too, so never combine or compare its durations with a later version. Version 2 timed the same `generate_raw_reference` interval, but it had no readings next to the clock, no load record and no `prompt_to_text` series. Do not pool its trials with version 3. The `measurement` object holds:
 
 | Field | Meaning |
 | --- | --- |
-| `interval` | Always `generate_raw_reference`, the call that `wall_seconds` covers. |
+| `interval` | `generate_raw_reference` or `prompt_to_text`, the work that `wall_seconds` covers. |
 | `complete`, `outcome` | `success`, `failed` or `interrupted`. Only a success has timing, counts or a rate. |
-| `timing.wall_seconds` | Interval above, in seconds. |
+| `timing.wall_seconds` | The named interval, in seconds. |
 | `timing.baseline_allocated_bytes`, `timing.baseline_reserved_bytes` | PyTorch allocator readings before the interval. Allocated bytes belong to live tensors. Reserved bytes are the allocator's pool. |
 | `timing.absolute_peak_allocated_bytes`, `timing.absolute_peak_reserved_bytes` | Highest readings during the interval. They already include the baseline, so do not add the two. |
 | `peak_minus_baseline_allocated_bytes` | Increase in allocated bytes over the baseline. |
@@ -115,18 +142,46 @@ On `cuda:0`, `device_memory_before` gives free and total device bytes, which als
 
 `attention_implementation` is the setting read from the loaded model. Generation refuses every value except `eager`.
 
-One summary line per workload gives planned, attempted and completed measured trials, with the minimum, median and maximum `wall_seconds`. Its rate is total useful tokens divided by total seconds, not a mean of per-trial rates. `error_code` is the code that ended the series early, or null. `complete` is true when at least three measured trials succeeded, even if another error then ended the series. `OUTPUT_MISMATCH` is the exception: changed output discredits every timing in the series, so `complete` is false and the wall statistics and rate are null, while the counts remain. Timings on the earlier trial lines of such a series must not be used either. Samples this small support no percentile or tail claim.
+`readings_before` and `readings_after` hold the state just before the clock starts and just after it stops. A null value is unavailable, never zero or an estimate:
+
+| Field | Meaning |
+| --- | --- |
+| `process_cpu_seconds` | Processor time of this process, summed over all its threads. |
+| `system_cpu_ticks` | The first line of `/proc/stat` as named counters since boot: `user`, `nice`, `system`, `idle`, `iowait`, `irq`, `softirq`, `steal`, `guest` and `guest_nice`. One tick is normally 1/100 s. `guest` time is already part of `user`, and `guest_nice` of `nice`. Null outside Linux, and when the line is incomplete or holds only zeros. |
+| `gpu_sm_clock_mhz` | Current clock of the GPU's streaming multiprocessors. |
+| `gpu_temperature_celsius` | GPU core temperature. |
+| `gpu_throttle_reasons` | Bit mask of the reasons that the driver gives for the current clocks, listed below. Zero means that it gives none. |
+
+The GPU values come from NVML, the library of the NVIDIA driver, and are null on CPU. NVML defines the [reason bits](https://docs.nvidia.com/deploy/nvml-api/group__nvmlClocksEventReasons.html), and a mask can combine them:
+
+| Value | Reason |
+| --- | --- |
+| 1 | GPU idle |
+| 2 | Application clocks setting |
+| 4 | Software power cap |
+| 8 | Hardware slowdown |
+| 16 | Sync boost |
+| 32 | Software thermal slowdown |
+| 64 | Hardware thermal slowdown |
+| 128 | Hardware power brake |
+| 256 | Display clock setting |
+
+The difference between the two readings covers the interval, but not the same length for every value. Process time is read last before the clock starts and first after it stops. The system counters also include their own reading. The GPU values are three separate moments at each end, not an average or a maximum of the interval, and the GPU is already idle at both. They cannot show a short slowdown inside it. A `steal` difference of zero does not prove that no other machine used the same processor, because a host does not have to report it.
+
+The readings are outside the interval, but they are not free of influence. They run on the same thread just before the clock starts, so they add a short idle time for the GPU and leave some of their own data in the processor's caches. They also add time between trials. The library is opened once per workload, before its first trial. A failed attempt can have `readings_before` without `readings_after`. A reading that fails is null and does not change the outcome of the trial.
+
+One summary line for each series gives its `interval` and the planned, attempted and completed measured trials, with the minimum, median and maximum `wall_seconds`. Its rate is total useful tokens divided by total seconds, not a mean of per-trial rates. `error_code` is the code that ended the series early, or null. `complete` is true when at least three measured trials succeeded, even if another error then ended the series. `OUTPUT_MISMATCH` is the exception: changed output discredits every timing in the series, so `complete` is false and the wall statistics and rate are null, while the counts remain. Timings on the earlier trial lines of such a series must not be used either. Every trial of a workload, in both series, is compared with its first output, so a mismatch in the `prompt_to_text` series discredits the `generate_raw_reference` series too, although the summary of that series was already printed. Samples this small support no percentile or tail claim.
 
 ### Failures
 
-The first failure ends the run, because a CUDA fault can invalidate the session. Nothing is retried. The failed attempt and the summary are still printed, earlier lines remain, and the exit codes match the [reference CLI](reference-baseline.md#cli-and-verification). A failure before the first trial, such as a loading error, prints only the plain incomplete manifest.
+The first failure ends the run, because a CUDA fault can invalidate the session. Nothing is retried. The failed attempt and the summary of its series are still printed, earlier lines remain, and the exit codes match the [reference CLI](reference-baseline.md#cli-and-verification). A failure in the `generate_raw_reference` series means that the workload has no `prompt_to_text` series. A failure before the load record, such as a loading error, prints only the plain incomplete manifest.
 
 | Code | Cause |
 | --- | --- |
-| `INVALID_DURATION` | The interval was zero, negative or not finite. |
+| `INVALID_DURATION` | An interval or a load time was zero, negative or not finite. |
 | `INVALID_MEMORY` | A CUDA reading was missing, zero or inconsistent. PyTorch reports a missing counter as zero. |
 | `RETAINED_CACHE` | The request cache was still referenced after the trial, so later readings would include it. |
-| `OUTPUT_MISMATCH` | Token IDs differed from the first attempt, so no timing in the series can be trusted. |
+| `OUTPUT_MISMATCH` | Token IDs differed from the first attempt, so no timing of the workload can be trusted. |
 | `REQUEST_FAILED` | Another native error, including a device fault reported while synchronizing. |
 
 An interruption that lands between trials, while a manifest is being drafted or validated, the host is being read or a line is being printed, can lose that attempt's line and the summary. Earlier lines remain and the exit code is still 130. Treat a series without a summary line as incomplete.
@@ -141,7 +196,7 @@ Loading and generation errors keep their own codes. Output lines contain prompts
 python -B -m unittest discover -s tests/gpu -p "test_baseline_measurement.py" -v
 ```
 
-It runs the trials for all three workloads and checks that queued device work finishes inside the interval. Each line is synced, as it is printed, to a new owner-only file under `VORTEX_GPU_PRIVATE_ROOT`, so a later crash of the process does not lose earlier attempts. Losing the machine can still lose that disk. The test passes only when all five measured trials succeed. A series that stops after three or four still leaves its records for review.
+It times the load from the verified local cache, runs both series for all three workloads and checks that queued device work finishes inside the interval. The load record is the first line of the file for workload A. Each line is synced, as it is printed, to a new owner-only file under `VORTEX_GPU_PRIVATE_ROOT`, so a later crash of the process does not lose earlier attempts. Losing the machine can still lose that disk. The test passes only when all five measured trials of every series succeed and the driver gave each GPU value at least once. The last check comes after every record is saved. A series that stops after three or four still leaves its records for review.
 
 ## Evidence and publication
 

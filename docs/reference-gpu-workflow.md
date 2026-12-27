@@ -198,11 +198,14 @@ cd "$SRC"
 VORTEX_GPU_EXECUTE=1 VORTEX_GPU_MEASURE=1 "$PYTHON" -B -m unittest discover -s tests/gpu -p "test_baseline_measurement.py" -v
 ```
 
-Each workload runs two warmups and five measured trials. The test checks the approval again,
-then syncs every trial line to `measurement-<session>-<workload>.jsonl` under
-`VORTEX_GPU_PRIVATE_ROOT` as the trial ends. It passes only when all five measured trials of
-each workload succeed. Export the files after a failure too. The
-[benchmark protocol](benchmarks.md#sequential-reference-measurement) defines the interval,
+The model loads once, and that load is timed. Each workload then runs two series, one for
+generation and one from prompt to text, each with two warmups and five measured trials. The
+test checks the approval again, then syncs every line to
+`measurement-<session>-<workload>.jsonl` under `VORTEX_GPU_PRIVATE_ROOT` as the trial ends.
+The file of workload A starts with the load record. The test passes only when all five
+measured trials of every series succeed and the driver gave each GPU value at least once.
+Export the files after a failure too. The
+[benchmark protocol](benchmarks.md#sequential-reference-measurement) defines the intervals,
 the fields and the failure codes.
 
 The synced files are only on the session's disk. As trials finish, download the growing
@@ -247,7 +250,8 @@ new cell.
 
 | File | Content |
 | --- | --- |
-| `01-A-warmup-1.json`, ... | One validated trial or workload summary each, numbered in run order |
+| `01-load.json` | The load record |
+| `02-A-warmup-1.json`, ... | One validated trial or series summary each, numbered in run order. Names of the prompt-to-text series contain `prompt-to-text`. |
 | `SHA256SUMS` | Checksum of every saved record, in the format that `sha256sum -c` reads |
 | `INCOMPLETE` | Present from the start. Holds the reason once the export fails. |
 | `COMPLETE` | Replaces `INCOMPLETE` in one rename, after every check. Holds the digest of `SHA256SUMS`. |
@@ -256,14 +260,16 @@ Each record is synced, read back and listed before the exporter reads the next l
 a full disk or a rejected line leaves the earlier records and `INCOMPLETE` in place. An
 existing directory is never reused.
 
-A bundle is complete when each workload in it has a summary with at least three successful
-measured trials. `OUTPUT_MISMATCH` makes the bundle incomplete, because changed output
-discredits the whole series. Another failure after three good trials does not, so also read
-`error_code` in each summary. `COMPLETE` covers only the workloads in the bundle. For a full
-run, check that the report lists `A`, `B` and `C`.
+A bundle is complete when each workload in it has a summary for both series, each with at
+least three successful measured trials. `OUTPUT_MISMATCH` makes the bundle incomplete, because
+changed output discredits the whole workload. Another failure after three good trials of the
+prompt-to-text series does not, so also read `error_code` in each summary. A failure in the
+generation series ends the run before the other series, so that bundle is incomplete.
+`COMPLETE` covers only the workloads in the bundle. For a full run, check that the report
+lists `A`, `B` and `C`.
 
-The exporter accepts `measurement_schema_version` 2 only. Verify a version 1 bundle with the
-source commit that made it, because its interval was different.
+The exporter accepts `measurement_schema_version` 3 only. Verify an older bundle with the
+source commit that made it, because its records or its interval were different.
 
 The exporter validates each embedded manifest and recalculates each rate and summary. It
 refuses unknown fields instead of dropping them, with one exception. The manifest contract

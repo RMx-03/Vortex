@@ -90,6 +90,7 @@ class LoadedReference:
     _torch: object = field(repr=False, compare=False)
     _inference: Callable[[], AbstractContextManager[object]] = field(repr=False, compare=False)
     eos_token_ids: tuple[int, int] = (151645, 151643)
+    load_timing: Mapping[str, object] | None = None
 
     def inference_context(self) -> AbstractContextManager[object]:
         """Return a fresh inference-mode context; never execute a model here."""
@@ -204,6 +205,8 @@ def _dependencies(environment: Mapping[str, object] | None = None) -> SimpleName
     _import_origins(environment)
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig, Qwen3Config
+    # The Auto classes import these on first use, which would be inside a timed load.
+    from transformers import Qwen2TokenizerFast, Qwen3ForCausalLM
     from huggingface_hub import hf_hub_download
     from huggingface_hub.constants import HF_HUB_CACHE
 
@@ -268,7 +271,7 @@ def _write_paths(cache: Path, repo: Path) -> None:
                 _require(entry.is_file(), "ASSET_INVALID")
 
 
-def _assets(backend: SimpleNamespace, offline: bool) -> tuple[Path, dict, dict[str, str]]:
+def _assets(backend: SimpleNamespace, offline: bool) -> tuple[Path, dict, dict[str, str], str]:
     cache = Path(backend.cache)
     _require(cache.is_absolute() and not cache.resolve().is_relative_to(_ROOT), "ASSET_INVALID")
     repo = cache / "models--Qwen--Qwen3-0.6B"
@@ -278,11 +281,12 @@ def _assets(backend: SimpleNamespace, offline: bool) -> tuple[Path, dict, dict[s
     _write_paths(cache, repo)
     if snapshot.exists():
         _require({p.name for p in _entries(snapshot, 7)} <= _ASSETS.keys(), "ASSET_INVALID")
-    hashes, parsed = {}, {}
+    hashes, parsed, cached = {}, {}, 0
     for name, identity in _ASSETS.items():
         path = snapshot / name
         if path.exists() or path.is_symlink():
             _asset_path(path, snapshot, repo)
+        cached += path.exists()  # The Hub client returns such a file without a request.
         returned = Path(backend.hf_hub_download(repo_id=MODEL_ID, filename=name, revision=REVISION,
             cache_dir=str(cache), local_files_only=offline, token=False, etag_timeout=10))
         _require(returned == path, "ASSET_INVALID")
@@ -311,7 +315,8 @@ def _assets(backend: SimpleNamespace, offline: bool) -> tuple[Path, dict, dict[s
                 "weights_sha256": canonical_digest({"model.safetensors": hashes["model.safetensors"]}),
                 "tokenizer_assets_sha256": canonical_digest({name: hashes[name] for name in
                     ("tokenizer_config.json", "tokenizer.json", "vocab.json", "merges.txt")})}
-    return snapshot, parsed, evidence
+    source = "local_cache" if cached == len(_ASSETS) else "partial_cache" if cached else "first_acquisition"
+    return snapshot, parsed, evidence, source
 
 
 def _tokenizer_matches(tokenizer: PreTrainedTokenizerBase) -> None:
@@ -325,7 +330,7 @@ def _tokenizer_matches(tokenizer: PreTrainedTokenizerBase) -> None:
              "MODEL_MISMATCH")
 
 
-def _load(config: ReferenceConfig, offline: bool) -> LoadedReference:
+def _load(config: ReferenceConfig, offline: bool, clock: Callable[[], float] | None) -> LoadedReference:
     try:
         validate_reference_config(config)
     except ValueError:
@@ -333,13 +338,25 @@ def _load(config: ReferenceConfig, offline: bool) -> LoadedReference:
     _require(type(offline) is bool, "INVALID_CONFIG")
     environment = _environment(config)
     backend = _dependencies(environment)
-    snapshot, parsed, assets = _assets(backend, offline)
+
+    def mark() -> float:
+        # The first call also starts CUDA, so no interval below includes that.
+        if clock is None:
+            return 0.0
+        if config.device != "cpu":
+            backend.torch.cuda.synchronize(config.device)
+        return clock()
+
+    started = mark()
+    snapshot, parsed, assets, source = _assets(backend, offline)
+    verified = mark()
     native_config = backend.Qwen3Config.from_dict(parsed["config.json"])
     generation = backend.GenerationConfig.from_dict(parsed["generation_config.json"])
     dtype = getattr(backend.torch, config.dtype)
     tokenizer = backend.AutoTokenizer.from_pretrained(str(snapshot), revision=REVISION,
         local_files_only=True, trust_remote_code=False, use_fast=True, token=False)
     _tokenizer_matches(tokenizer)
+    tokenized = mark()
     with backend.torch.inference_mode(), backend.torch.device("cpu"):
         model = backend.AutoModelForCausalLM.from_pretrained(str(snapshot), revision=REVISION,
             local_files_only=True, trust_remote_code=False, use_safetensors=True, token=False,
@@ -347,6 +364,7 @@ def _load(config: ReferenceConfig, offline: bool) -> LoadedReference:
             attn_implementation="eager")
         model.to(device=config.device, dtype=dtype)
         model.eval()
+    finished = mark()
     _require(model.training is False and model.config._attn_implementation == "eager"
              and all(type(getattr(model.config, k)) is type(v) and getattr(model.config, k) == v
                      for k, v in _DIMENSIONS.items())
@@ -357,12 +375,16 @@ def _load(config: ReferenceConfig, offline: bool) -> LoadedReference:
         _require(count <= 1024 and str(parameter.device) == config.device and parameter.dtype == dtype,
                  "MODEL_MISMATCH")
     _require(count > 0, "MODEL_MISMATCH")
+    timing = None if clock is None else MappingProxyType({
+        "asset_source": source, "asset_acquisition_and_verification_seconds": verified - started,
+        "tokenizer_and_config_seconds": tokenized - verified, "model_load_seconds": finished - tokenized})
     return LoadedReference(model, tokenizer, config.device, config.dtype, config,
                            MappingProxyType(assets), MappingProxyType(environment), backend.torch,
-                           backend.torch.inference_mode)
+                           backend.torch.inference_mode, load_timing=timing)
 
 
-def load_reference(config: ReferenceConfig, *, offline: bool = False) -> LoadedReference:
+def load_reference(config: ReferenceConfig, *, offline: bool = False,
+                   clock: Callable[[], float] | None = None) -> LoadedReference:
     """Validate environment/assets, load on CPU, then explicitly move and evaluate.
 
     No generation occurs. No caller-supplied HF options, local paths, aliases,
@@ -372,9 +394,14 @@ def load_reference(config: ReferenceConfig, *, offline: bool = False) -> LoadedR
     memory guarantee. Failed local references unwind; cached files are retained,
     never deleted. Errors are bounded ReferenceLoadingError codes without raw
     dependency causes/tracebacks. KeyboardInterrupt propagates normally.
+
+    With clock, which returns monotonic seconds, load_timing holds the fields of
+    LoadMeasurement. The environment check and the package imports end before the
+    first reading. On CUDA each reading waits for the device. Without clock, nothing
+    is timed or synchronized and load_timing is None.
     """
     try:
-        return _load(config, offline)
+        return _load(config, offline, clock)
     except ReferenceLoadingError as error:
         code = error.code
     except MemoryError:

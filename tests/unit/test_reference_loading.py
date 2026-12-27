@@ -174,6 +174,92 @@ class ReferenceLoadingTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             loaded.assets["weights_sha256"] = "bad"
 
+    def timed_load(self, *, cuda=False):
+        """Load with parts that cost known seconds; return the result and the boundary order."""
+        b, now, events, pending = self.boundary, [0.0], [], []
+        profile = config("t4-fp16") if cuda else config()
+
+        def costs(seconds, event, operation):
+            def run(*args, **kwargs):
+                now[0] += seconds
+                events.append(event)
+                return operation(*args, **kwargs)
+            return run
+
+        def synchronize(device):
+            self.assertEqual(device, "cuda:0")
+            now[0] += pending.pop() if pending else 0
+            events.append("synchronize")
+
+        def to(**kwargs):
+            pending.append(16.0)  # A transfer that only synchronization can observe.
+            return b.model
+        if cuda:
+            b.torch.cuda = SimpleNamespace(synchronize=synchronize)
+            b.model.to.side_effect = costs(8.0, "transfer", to)
+        b.model.parameters.return_value = iter([SimpleNamespace(device=profile.device, dtype=profile.dtype)])
+
+        def clock():
+            events.append("clock")
+            return now[0]
+        with b.installed(), \
+                patch.object(loading, "_environment", costs(1000.0, "environment", lambda profile: {})), \
+                patch.object(loading, "_dependencies", costs(1000.0, "imports", lambda environment: b.backend)), \
+                patch.object(loading, "_hash_asset", costs(1.0, "hash", loading._hash_asset)), \
+                patch.object(b.backend.AutoTokenizer, "from_pretrained",
+                             costs(3.0, "tokenizer", lambda *args, **kwargs: b.tokenizer)), \
+                patch.object(b.backend.AutoModelForCausalLM, "from_pretrained", costs(4.0, "model", b.make_model)):
+            return loading.load_reference(profile, offline=True, clock=clock), events
+
+    def test_timed_load_separates_assets_tokenizer_and_model(self):
+        loaded, events = self.timed_load()
+        self.assertEqual(dict(loaded.load_timing), {"asset_source": "local_cache",
+            "asset_acquisition_and_verification_seconds": 7.0, "tokenizer_and_config_seconds": 3.0,
+            "model_load_seconds": 4.0})
+        self.assertEqual(events, ["environment", "imports", "clock", *["hash"] * 7, "clock", "tokenizer", "clock",
+                                  "model", "clock"])
+
+    def test_timed_cuda_load_waits_for_the_transfer_before_the_clock_stops(self):
+        loaded, events = self.timed_load(cuda=True)
+        self.assertEqual(loaded.load_timing["model_load_seconds"], 4.0 + 8.0 + 16.0)
+        self.assertEqual(events[events.index("model"):], ["model", "transfer", "synchronize", "clock"])
+        # CUDA starts at the first synchronization, so no interval includes that.
+        self.assertEqual(events[2:4], ["synchronize", "clock"])
+
+    def test_untimed_load_neither_synchronizes_nor_reports_times(self):
+        b = self.boundary
+        b.torch.cuda = SimpleNamespace(synchronize=lambda device: self.fail("an untimed load synchronized"))
+        b.model.parameters.return_value = iter([SimpleNamespace(device="cuda:0", dtype="float16")])
+        with b.installed():
+            loaded = loading.load_reference(config("t4-fp16"), offline=True)
+        self.assertIsNone(loaded.load_timing)
+
+    def test_asset_source_is_observed_before_each_request(self):
+        b = self.boundary
+
+        def download(**kwargs):
+            path = b.snapshot / kwargs["filename"]
+            path.write_bytes(b.payloads[kwargs["filename"]])
+            return str(path)
+        b.backend.hf_hub_download.side_effect = download
+        for missing, source in ((0, "local_cache"), (1, "partial_cache"), (7, "first_acquisition")):
+            for name in list(b.payloads)[:missing]:
+                (b.snapshot / name).unlink()
+            with self.subTest(source=source):
+                b.model.parameters.return_value = iter([SimpleNamespace(device="cpu", dtype="float32")])
+                loaded = self.load(clock=iter((1.0, 2.0, 3.0, 4.0)).__next__)
+                self.assertEqual(loaded.load_timing["asset_source"], source)
+
+    def test_failed_or_interrupted_timed_load_keeps_its_error(self):
+        b = self.boundary
+        for error, expected in ((MemoryError("private"), loading.ReferenceLoadingError),
+                                (KeyboardInterrupt(), KeyboardInterrupt)):
+            b.model.to.side_effect = error
+            with self.subTest(expected=expected), self.assertRaises(expected) as caught:
+                self.load(clock=lambda: 1.0)
+            if expected is loading.ReferenceLoadingError:
+                self.assertEqual(caught.exception.code, "OUT_OF_MEMORY")
+
     def test_invalid_contract_before_environment_imports_or_network(self):
         bad = config()
         object.__setattr__(bad, "revision", "main")

@@ -55,13 +55,16 @@ loading; the generation adapter enforces settings and per-request cache ownershi
 network access or model assets. Its public operations are:
 
 ```python
-load_reference(config: ReferenceConfig, *, offline: bool = False) -> LoadedReference
+load_reference(config: ReferenceConfig, *, offline: bool = False,
+               clock: Callable[[], float] | None = None) -> LoadedReference
 prepare_prompt(loaded: LoadedReference, messages: Sequence[Mapping[str, str]],
                config: ReferenceConfig) -> PreparedPrompt
 ```
 
-These signatures describe the contract; invoking loading is a separate execution
-action. Local development uses synthetic assets and factories. Real pretrained
+Only a caller that passes `clock` gets the
+[load times](benchmarks.md#load-record) in `load_timing`. These signatures
+describe the contract; invoking loading is a separate execution action.
+Local development uses synthetic assets and factories. Real pretrained
 loading requires a separately authorized host and the matching installed profile.
 Do not run a pretrained model on the local development laptop. No actual loading,
 weight acquisition or forward execution was performed to validate this adapter.
@@ -319,7 +322,7 @@ incomplete manifest and finite stderr code; prior completed lines are retained.
 Exit codes: 0 drafts/request success, 2 invalid preflight/arguments, 3 request failure,
 130 interruption. Keep stdout captures outside the public checkout. The CLI
 writes no files, compares no goldens and publishes nothing. `--measure` adds
-[timed trials](benchmarks.md#sequential-reference-measurement), and a separate script
+[a timed load and trials](benchmarks.md#sequential-reference-measurement), and a separate script
 [exports them](reference-gpu-workflow.md#6-export-a-private-bundle) as a private bundle.
 
 `tests/integration/test_reference_generation.py` is opt-in with

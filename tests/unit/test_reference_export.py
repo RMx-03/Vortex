@@ -33,9 +33,14 @@ from vortex.executor.reference_loading import ReferenceLoadingError
 from vortex.executor.reference_manifest import canonical_digest
 
 SUMS = "SHA256SUMS"
-SERIES = 8  # Two warmups, five measured trials and a summary.
-A_FILES = ["01-A-warmup-1.json", "02-A-warmup-2.json", "03-A-measured-1.json", "04-A-measured-2.json",
-           "05-A-measured-3.json", "06-A-measured-4.json", "07-A-measured-5.json", "08-A-summary.json"]
+A_FILES = ["01-load.json", "02-A-warmup-1.json", "03-A-warmup-2.json", "04-A-measured-1.json",
+           "05-A-measured-2.json", "06-A-measured-3.json", "07-A-measured-4.json", "08-A-measured-5.json",
+           "09-A-summary.json", "10-A-prompt-to-text-warmup-1.json", "11-A-prompt-to-text-warmup-2.json",
+           "12-A-prompt-to-text-measured-1.json", "13-A-prompt-to-text-measured-2.json",
+           "14-A-prompt-to-text-measured-3.json", "15-A-prompt-to-text-measured-4.json",
+           "16-A-prompt-to-text-measured-5.json", "17-A-prompt-to-text-summary.json"]
+# Positions in these files: the load, a measured trial, the generation summary and the first prompt-to-text trial.
+LOAD, TRIAL, SUMMARY, PIPELINE = 0, 3, 8, 9
 # Every name written before COMPLETE, in order.
 WRITTEN = ["INCOMPLETE", SUMS, *(item for name in A_FILES for item in (name, SUMS)), "INCOMPLETE"]
 OTHER_UUID = "00000000-0000-4000-8000-000000000009"
@@ -83,7 +88,7 @@ class ExportCase(unittest.TestCase):
         self.root = Path(directory.name)
         self.bundle = self.root / "bundle"
         self.all = deepcopy(successful_run())
-        self.lines = self.all[:SERIES]
+        self.lines = self.all[:len(A_FILES)]
         # The real names of the test machine must not decide a result.
         for context in (patch.object(export.platform, "node", return_value="fixture-host"),
                         patch.dict(os.environ, dict.fromkeys(("USER", "USERNAME", "LOGNAME"), "fixture-user"))):
@@ -180,7 +185,7 @@ class WhitelistTests(ExportCase):
         export.export_run(self.all, self.bundle)
         self.assertEqual(self.saved(), self.all)
 
-        trial, summary = 2, SERIES - 1
+        trial, summary = TRIAL, SUMMARY
         cases = [(trial, path, "x") for path in (
             ("hostname",), ("measurement", "note"), ("measurement", "timing", "note"),
             ("device_memory_before", "note"), ("manifest", "note"), ("manifest", "provenance", "account"),
@@ -190,7 +195,8 @@ class WhitelistTests(ExportCase):
                   (trial, ("measurement", "useful_tokens_per_second"), 99.0),
                   (trial, ("measurement", "useful_tokens"), 2), (trial, ("measurement", "timing"), None),
                   (trial, ("measurement", "timing", "wall_seconds"), 0.0),
-                  (trial, ("measurement_schema_version",), 1), (summary, ("measurement_schema_version",), 1),
+                  (trial, ("measurement", "interval"), "prompt_to_text"), (summary, ("interval",), "prompt_to_text"),
+                  (PIPELINE, ("measurement", "interval"), "generate_raw_reference"),
                   (trial, ("kind",), "event"),
                   (trial, ("workload",), "D"), (trial, ("workload",), "B"), (trial, ("index",), 2),
                   (trial, ("phase",), "warmup"), (trial, ("error_code",), "OUT_OF_MEMORY"),
@@ -201,6 +207,22 @@ class WhitelistTests(ExportCase):
                   (summary, ("aggregate_useful_tokens_per_second",), 99.0),
                   (trial, ("attention_implementation",), "sdpa"), (trial, ("attention_implementation",), None),
                   (trial, ("host_before",), None), (trial, ("host_before", "hostname"), "x")]
+        cases += [(index, ("measurement_schema_version",), version)
+                  for index in (LOAD, trial, summary) for version in (1, 2)]
+        cases += [(LOAD, (field,), value) for field, values in (
+            ("note", ("x",)), ("asset_source", ("network", None)), ("session_id", ("x", None)),
+            ("asset_acquisition_and_verification_seconds", (0.0, None)), ("tokenizer_and_config_seconds", (-1.0, "1")),
+            ("model_load_seconds", (0.0, True))) for value in values]
+        ticks = self.lines[trial]["readings_before"]["system_cpu_ticks"]
+        cases += [(trial, (side, field), value) for side in ("readings_before", "readings_after")
+                  for field, values in (
+                      ("hostname", ("x",)), ("process_cpu_seconds", (None, -1.0, 1)),
+                      ("system_cpu_ticks", (0, dict.fromkeys(ticks, 0), dict(ticks, steal=None), dict(ticks, user=-1),
+                                            dict(ticks, user=1.0), dict(ticks, total=1), {"user": 1})),
+                      ("gpu_sm_clock_mhz", (-1, 1.0, True)), ("gpu_temperature_celsius", ("50",)),
+                      ("gpu_throttle_reasons", (["idle"],))) for value in values]
+        # A successful trial has both sets of readings.
+        cases += [(trial, (side,), None) for side in ("readings_before", "readings_after")]
         cases += [(trial, ("host_before", field), value) for field, values in (
             ("cpu_model", ("", " padded", "two\nlines", "x" * 129, 85)), ("logical_cpus", (0, True, 2.0, "2")),
             ("load_average_1m", (-.1, True, 1, "0.41"))) for value in values]
@@ -214,21 +236,60 @@ class WhitelistTests(ExportCase):
 
     def test_missing_trial_context_is_refused(self):
         for path in (("host_before",), ("attention_implementation",), ("host_before", "cpu_model"),
-                     ("host_before", "logical_cpus"), ("host_before", "load_average_1m")):
+                     ("host_before", "logical_cpus"), ("host_before", "load_average_1m"), ("readings_before",),
+                     ("readings_after",), ("readings_before", "process_cpu_seconds"),
+                     ("readings_before", "system_cpu_ticks"), ("readings_before", "system_cpu_ticks", "steal"),
+                     ("readings_after", "gpu_throttle_reasons")):
             def remove(record):
                 for key in path[:-1]:
                     record = record[key]
                 del record[path[-1]]
             with self.subTest(path=path):
-                self.export_changed(2, remove, "RECORD_INVALID")
+                self.export_changed(TRIAL, remove, "RECORD_INVALID")
 
-    def test_unavailable_host_values_and_a_refused_attention_setting_are_kept(self):
+    def test_one_load_line_opens_every_run(self):
+        load, first = self.lines[:2]
+        for name, lines, kept in (("missing", self.lines[1:], 0), ("repeated", [load, load], 1),
+                                  ("late", [load, first, load], 2)):
+            with self.subTest(name):
+                self.bundle = self.root / name
+                self.refused("RECORD_INVALID", lambda: export.export_run(lines, self.bundle))
+                self.assert_incomplete("RECORD_INVALID", lines[:kept])
+        for field in load.keys() - {"kind"}:
+            with self.subTest(missing=field):
+                self.export_changed(LOAD, lambda record: record.pop(field), "RECORD_INVALID")
+
+    def test_a_workload_must_finish_before_another_starts(self):
+        load, first = self.lines[:2]
+        workload_b = self.all[len(A_FILES):]
+        for name, lines, kept in (("alternating", [load, first, workload_b[0]], 2),
+                                  ("between-series", [*self.lines[:PIPELINE], workload_b[0]], PIPELINE)):
+            with self.subTest(name):
+                self.bundle = self.root / name
+                self.refused("RECORD_INVALID", lambda: export.export_run(lines, self.bundle))
+                self.assert_incomplete("RECORD_INVALID", lines[:kept])
+
+    def test_repeated_run_and_backward_process_time_are_refused(self):
+        def repeat(record):
+            record["manifest"]["provenance"]["run_id"] = self.lines[1]["manifest"]["provenance"]["run_id"]
+
+        def swap(record):
+            record.update(readings_before=record["readings_after"], readings_after=record["readings_before"])
+        for index in (TRIAL, PIPELINE):
+            for change in (repeat, swap):
+                with self.subTest(index=index, change=change.__name__):
+                    self.export_changed(index, change, "RECORD_INVALID")
+
+    def test_unavailable_values_and_a_refused_attention_setting_are_kept(self):
         host = runner.Host()
-        host.cpuinfo = host.cpus = host.load = None
+        host.cpuinfo = host.cpus = host.load = host.stat = host.driver = None
         lines = run_records(host)
         export.export_run(lines, self.bundle)
         self.assertEqual(self.saved(), lines)
-        self.assertEqual(set(lines[0]["host_before"].values()), {None})
+        self.assertEqual(set(lines[1]["host_before"].values()), {None})
+        readings = lines[1]["readings_after"]
+        self.assertEqual({key for key, value in readings.items() if value is None},
+                         readings.keys() - {"process_cpu_seconds"})
 
         host = runner.Host()
         host.model.config._attn_implementation = "sdpa"
@@ -238,9 +299,9 @@ class WhitelistTests(ExportCase):
         self.assert_incomplete("SERIES_INCOMPLETE", lines)
 
     def test_stale_manifest_is_refused_by_the_existing_validator(self):
-        self.lines[2]["manifest"]["config_sha256"] = "0" * 64
+        self.lines[TRIAL]["manifest"]["config_sha256"] = "0" * 64
         self.refused("RECORD_INVALID", lambda: export.export_run(self.lines, self.bundle))
-        self.assert_incomplete("RECORD_INVALID", self.lines[:2])
+        self.assert_incomplete("RECORD_INVALID", self.lines[:TRIAL])
 
     def test_trial_must_match_the_reviewed_prompt_and_its_own_output(self):
         def prompt(record):
@@ -250,24 +311,31 @@ class WhitelistTests(ExportCase):
 
         def output(record):
             record["manifest"]["outputs"].update(generated_ids=[22, 151643], sequence_ids=[11, 12, 13, 22, 151643])
-        self.export_changed(0, prompt, "RECORD_INVALID")
-        self.export_changed(3, output, "RECORD_INVALID")
+        self.export_changed(1, prompt, "RECORD_INVALID")
+        self.export_changed(TRIAL, output, "RECORD_INVALID")
+        # A prompt-to-text trial must repeat the output of the generation series.
+        self.export_changed(PIPELINE, output, "RECORD_INVALID")
 
         def count(record):
             # Self-consistent, but it counts the terminal EOS as useful output.
             record["measurement"].update(useful_tokens=2, useful_tokens_per_second=2 / 2.25)
-        self.export_changed(2, count, "RECORD_INVALID")
+        self.export_changed(TRIAL, count, "RECORD_INVALID")
 
     def test_missing_gpu_memory_is_refused(self):
         def change(record):
             timing = record["measurement"]["timing"]
             timing.update({key: None for key in timing if key != "wall_seconds"})
             record["measurement"]["peak_minus_baseline_allocated_bytes"] = None
-        self.export_changed(2, change, "RECORD_INVALID")
+        self.export_changed(TRIAL, change, "RECORD_INVALID")
         cpu = run_records(runner.Host("windows-cpu"))
         self.bundle = self.root / "cpu"
         export.export_run(cpu, self.bundle)
         self.assertEqual(self.saved(), cpu)
+
+        cpu[TRIAL]["readings_before"]["gpu_temperature_celsius"] = 50  # No GPU ran this trial.
+        self.bundle = self.root / "cpu-with-gpu-reading"
+        self.refused("RECORD_INVALID", lambda: export.export_run(cpu, self.bundle))
+        self.assert_incomplete("RECORD_INVALID", cpu[:TRIAL])
 
     def test_private_values_are_refused(self):
         values = ("/home/alice/runs", "C:\\Users\\alice", "~/runs/a", "file:/tmp", "\\\\server\\share",
@@ -280,12 +348,12 @@ class WhitelistTests(ExportCase):
             def processor(record):
                 record["host_before"]["cpu_model"] = value
             with self.subTest(value=value):
-                self.export_changed(0, platform, "PRIVATE_DATA")
-                self.export_changed(0, processor, "PRIVATE_DATA")
+                self.export_changed(1, platform, "PRIVATE_DATA")
+                self.export_changed(1, processor, "PRIVATE_DATA")
 
         def output(record):
             record["manifest"]["outputs"]["raw_text"] = "see /home/alice/runs"
-        self.export_changed(2, output, "PRIVATE_DATA")
+        self.export_changed(TRIAL, output, "PRIVATE_DATA")
 
     def test_verifying_computer_does_not_add_its_own_names(self):
         export.export_run(self.lines, self.bundle)
@@ -294,10 +362,10 @@ class WhitelistTests(ExportCase):
             # The same name is in the metadata, so an export on that computer is refused.
             self.bundle = self.root / "second"
             self.refused("PRIVATE_DATA", lambda: export.export_run(self.lines, self.bundle))
-            self.assert_incomplete("PRIVATE_DATA", [])
+            self.assert_incomplete("PRIVATE_DATA", self.lines[:1])  # The load line names no machine.
 
         # A path that reached a bundle is still found in its copy.
-        self.lines[2]["manifest"]["outputs"]["raw_text"] = "see /home/alice/runs"
+        self.lines[TRIAL]["manifest"]["outputs"]["raw_text"] = "see /home/alice/runs"
         self.bundle = self.root / "third"
         with patch.object(export, "_PRIVATE", re.compile(r"(?!)")):
             export.export_run(self.lines, self.bundle)
@@ -306,12 +374,12 @@ class WhitelistTests(ExportCase):
     def test_ordinary_text_is_not_mistaken_for_private_data(self):
         rendered = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
         texts = ("4/2 and/or https://example.invalid/page </think>", "(a + b)/2", "(km)/h")
-        for index, line in enumerate(self.lines[:-1]):
+        for index, line in enumerate(line for line in self.lines if line["kind"] == "trial"):
             line["manifest"]["numerical"]["prompt"].update(
                 rendered_prompt=rendered, rendered_sha256=hashlib.sha256(rendered.encode()).hexdigest())
             line["manifest"]["outputs"].update(raw_text=texts[index % len(texts)])
             resign(line["manifest"])
-        self.assertEqual(self.lines[0]["host_before"]["cpu_model"], "Intel(R) Xeon(R) CPU @ 2.00GHz")
+        self.assertEqual(self.lines[1]["host_before"]["cpu_model"], "Intel(R) Xeon(R) CPU @ 2.00GHz")
         # A user name can also be a prompt word, and root names nobody.
         with patch.dict(os.environ, USER="vortex", USERNAME="root"):
             export.export_run(self.lines, self.bundle)
@@ -400,8 +468,11 @@ class CompletionTests(ExportCase):
         # A crashed runner leaves half a line, or no summary.
         cut = encoded(self.lines[:4])[:-40]
         for name, data, code, kept in (("cut", cut, "RECORD_INVALID", 3),
-                                       ("no-summary", encoded(self.lines[:7]), "SERIES_INCOMPLETE", 7),
-                                       ("next-workload", encoded(self.all[:12]), "SERIES_INCOMPLETE", 12),
+                                       ("load-only", encoded(self.lines[:1]), "SERIES_INCOMPLETE", 1),
+                                       ("no-summary", encoded(self.lines[:8]), "SERIES_INCOMPLETE", 8),
+                                       ("one-series", encoded(self.lines[:9]), "SERIES_INCOMPLETE", 9),
+                                       ("no-last-summary", encoded(self.lines[:16]), "SERIES_INCOMPLETE", 16),
+                                       ("next-workload", encoded(self.all[:22]), "SERIES_INCOMPLETE", 22),
                                        ("empty", b"", "SERIES_INCOMPLETE", 0)):
             with self.subTest(name):
                 self.bundle = self.root / name
@@ -417,11 +488,11 @@ class CompletionTests(ExportCase):
                 raise KeyboardInterrupt
         host.on_attempt = interrupt
         lines = run_records(host)
-        self.assertEqual(lines[3]["measurement"]["outcome"], "interrupted")
+        self.assertEqual(lines[4]["measurement"]["outcome"], "interrupted")
         handler = signal.getsignal(signal.SIGINT)
 
         def before_read(count):
-            if count == 3:
+            if count == 4:
                 signal.raise_signal(signal.SIGINT)
         try:
             status, report = self.run_main(Lines(lines, before_read), "--destination", self.bundle)
@@ -437,16 +508,18 @@ class CompletionTests(ExportCase):
 
         def exhaust(host):
             raise MemoryError
-        # At attempt 6, three measured trials have already succeeded.
-        for name, fault in (("drift", drift), ("exhaust", exhaust)):
+        # At attempts 6 and 13, three measured trials of that series have already succeeded. A failure at
+        # attempt 6 also ends the run before its prompt-to-text series, so the bundle stays incomplete.
+        for fault, failing, code in ((drift, 6, "OUTPUT_MISMATCH"), (drift, 13, "OUTPUT_MISMATCH"),
+                                     (exhaust, 6, "SERIES_INCOMPLETE"), (exhaust, 13, None)):
             host = runner.Host()
-            host.on_attempt = lambda attempt, cache: fault(host) if attempt == 6 else None
+            host.on_attempt = lambda attempt, cache: fault(host) if attempt == failing else None
             lines = run_records(host)
-            self.bundle = self.root / name
-            with self.subTest(name):
-                if fault is drift:
-                    self.refused("OUTPUT_MISMATCH", lambda: export.export_run(lines, self.bundle))
-                    self.assert_incomplete("OUTPUT_MISMATCH", lines)
+            self.bundle = self.root / f"{fault.__name__}-{failing}"
+            with self.subTest(self.bundle.name):
+                if code:
+                    self.refused(code, lambda: export.export_run(lines, self.bundle))
+                    self.assert_incomplete(code, lines)
                 else:
                     export.export_run(lines, self.bundle)
                     self.assertEqual(self.saved(), lines)
@@ -467,7 +540,7 @@ class StorageFailureTests(ExportCase):
         def corrupt(descriptor):
             if stat.S_ISREG(os.fstat(descriptor).st_mode):
                 synced.append(descriptor)
-                if len(synced) == 5:  # Two marker files, then trial 1 and its checksum, then trial 2.
+                if len(synced) == 5:  # Two marker files, then line 1 and its checksum, then line 2.
                     os.lseek(descriptor, 0, os.SEEK_SET)
                     os.write(descriptor, b"X")
             real_sync(descriptor)

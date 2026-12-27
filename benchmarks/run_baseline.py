@@ -35,9 +35,11 @@ from vortex.executor.reference_loading import (
 )
 from vortex.executor.reference_manifest import _generation, canonical_digest, validate_manifest
 from vortex.metrics.baseline_measurement import (
-    MEASURED_TRIALS, WARMUP_TRIALS, MeasurementError, TrialMeasurement, count_useful_tokens,
+    GENERATION_INTERVAL, INTERVALS, MEASURED_TRIALS, MEASUREMENT_SCHEMA_VERSION, PIPELINE_INTERVAL,
+    WARMUP_TRIALS, LoadMeasurement, MeasurementError, TimingMemory, TrialMeasurement, count_useful_tokens,
     measure_generation, summarize_trials,
 )
+from vortex.metrics.trial_readings import open_readings
 
 
 def read_workloads() -> list[dict[str, object]]:
@@ -191,72 +193,124 @@ def _host_state() -> dict[str, object]:
             "logical_cpus": os.cpu_count(), "load_average_1m": load}
 
 
-def _measure_trial(loaded: LoadedReference, prompt: PreparedPrompt,
-                   config: ReferenceConfig) -> tuple[TrialMeasurement, GenerationResult]:
+def _emit_measured(kind: str, **fields: object) -> None:
+    print(json.dumps({"measurement_schema_version": MEASUREMENT_SCHEMA_VERSION, "kind": kind, **fields},
+                     sort_keys=True, ensure_ascii=True, allow_nan=False), flush=True)
+
+
+def _open_readings(loaded: LoadedReference) -> Callable[[str], dict[str, object]]:
+    if loaded.device == "cpu":
+        return open_readings(None)
+    # The driver can number GPUs differently from CUDA, so an index could name another GPU.
+    try:
+        name = f"GPU-{loaded._torch.cuda.get_device_properties(loaded.device).uuid}"
+    except (AttributeError, RuntimeError):
+        name = None  # The trials report a device fault; a reading must not end the run.
+    return open_readings(name)
+
+
+def _finish_trial(interval: str, timing: TimingMemory, cache: weakref.ref, loaded: LoadedReference,
+                  result: GenerationResult) -> TrialMeasurement:
+    """Call after dropping the raw output; refuse a trial whose cache is still referenced."""
+    gc.collect()
+    if cache() is not None:
+        raise MeasurementError("RETAINED_CACHE")
+    useful = count_useful_tokens(result.generated_ids, loaded.eos_token_ids)
+    return TrialMeasurement("success", timing, len(result.generated_ids), useful, interval)
+
+
+def _measure_trial(loaded: LoadedReference, prompt: PreparedPrompt, config: ReferenceConfig,
+                   observe: Callable[[str], object]) -> tuple[TrialMeasurement, GenerationResult]:
+    """Time generate_raw_reference alone, with a prepared prompt and host conversion afterwards."""
     backend = verified_backend(loaded)  # Every trial is checked, but before its clock starts.
     raw, timing = measure_generation(
         lambda: generate_raw_reference(loaded, prompt, config, backend=backend),
-        device=loaded.device, clock=time.perf_counter)
+        device=loaded.device, clock=time.perf_counter, observe=observe)
     cache = weakref.ref(raw.past_key_values)
     try:
         result = materialize_generation(raw, loaded, prompt, config)
     finally:
         del raw
-    gc.collect()
-    if cache() is not None:
-        raise MeasurementError("RETAINED_CACHE")
-    useful = count_useful_tokens(result.generated_ids, loaded.eos_token_ids)
-    return TrialMeasurement("success", timing, len(result.generated_ids), useful), result
+    return _finish_trial(GENERATION_INTERVAL, timing, cache, loaded, result), result
+
+
+def _measure_pipeline_trial(
+        loaded: LoadedReference, messages: list[dict[str, str]], config: ReferenceConfig,
+        observe: Callable[[str], object]) -> tuple[TrialMeasurement, PreparedPrompt, GenerationResult]:
+    """Time the whole request: render, tokenize, transfer, generate, copy to the host and decode."""
+    backend = verified_backend(loaded)  # Outside the clock, as for the generation trials.
+
+    def prompt_to_text():
+        prompt = prepare_prompt(loaded, messages, config)
+        raw = generate_raw_reference(loaded, prompt, config, backend=backend)
+        try:
+            return prompt, raw, materialize_generation(raw, loaded, prompt, config)
+        finally:
+            del raw  # A held decoding error must not keep the request cache.
+    (prompt, raw, result), timing = measure_generation(
+        prompt_to_text, device=loaded.device, clock=time.perf_counter, observe=observe)
+    cache = weakref.ref(raw.past_key_values)
+    del raw
+    return _finish_trial(PIPELINE_INTERVAL, timing, cache, loaded, result), prompt, result
 
 
 def _measure_workload(workload: dict[str, object], loaded: LoadedReference, config: ReferenceConfig,
                       determinism: dict[str, object], draft: Callable[[], dict[str, object]]) -> None:
-    """Run fixed warmups, then measured trials; print each attempt, then a summary.
+    """Run one series per interval: fixed warmups, then measured trials, then a summary.
 
-    The first failure ends the series and is re-raised after its own record and the
-    summary. Nothing is retried, since a CUDA fault may invalidate the session.
-    draft returns a new incomplete schema-1 manifest for each attempt.
+    The generation series runs before the prompt-to-text series, and they share no trial.
+    Each attempt is printed when it ends. The first failure ends the workload and is
+    re-raised after its own record and the summary of its series. Nothing is retried,
+    since a CUDA fault may invalidate the session. draft returns a new incomplete
+    schema-1 manifest for each attempt.
     """
-    def emit(kind: str, **fields: object) -> None:
-        print(json.dumps({"measurement_schema_version": 2, "kind": kind, "workload": workload["id"],
-                          **fields}, sort_keys=True, ensure_ascii=True, allow_nan=False), flush=True)
-
-    measured: list[TrialMeasurement] = []
     prompt = expected = failure = None
+    read = _open_readings(loaded)
     schedule = [("warmup", index + 1) for index in range(WARMUP_TRIALS)]
     schedule += [("measured", index + 1) for index in range(MEASURED_TRIALS)]
-    for phase, index in schedule:
-        record, host, memory, code = draft(), _host_state(), None, None
-        try:
-            if prompt is None:
-                prompt = prepare_prompt(loaded, workload["messages"], config)
-            memory = _device_memory(loaded)
-            trial, result = _measure_trial(loaded, prompt, config)
-            if expected is None:
-                expected = result.generated_ids
-            if result.generated_ids != expected:
-                raise MeasurementError("OUTPUT_MISMATCH")
-            _complete(record, loaded, workload["messages"], prompt, result, determinism)
-        except (KeyboardInterrupt, Exception) as error:
-            failure = error
-            code, status, _ = _failure(error)
-            trial = TrialMeasurement(status)
-            record.update(_incomplete(status))
-        validate_manifest(record)
-        if phase == "measured":
-            measured.append(trial)
-        emit("trial", phase=phase, index=index, error_code=code, host_before=host,
-             device_memory_before=memory,
-             attention_implementation=loaded.model.config._attn_implementation,
-             measurement=trial.as_record(), manifest=record)
+    for interval in INTERVALS:
+        measured: list[TrialMeasurement] = []
+        for phase, index in schedule:
+            record, host, memory, code = draft(), _host_state(), None, None
+            readings: dict[str, object] = {"before": None, "after": None}
+
+            def observe(moment: str) -> None:
+                readings[moment] = read(moment)
+            try:
+                if prompt is None:
+                    prompt = prepare_prompt(loaded, workload["messages"], config)
+                memory = _device_memory(loaded)
+                if interval == PIPELINE_INTERVAL:
+                    trial, prompt, result = _measure_pipeline_trial(loaded, workload["messages"], config, observe)
+                else:
+                    trial, result = _measure_trial(loaded, prompt, config, observe)
+                if expected is None:
+                    expected = result.generated_ids
+                if result.generated_ids != expected:
+                    raise MeasurementError("OUTPUT_MISMATCH")
+                _complete(record, loaded, workload["messages"], prompt, result, determinism)
+            except (KeyboardInterrupt, Exception) as error:
+                failure = error
+                code, status, _ = _failure(error)
+                trial = TrialMeasurement(status, interval=interval)
+                record.update(_incomplete(status))
+            validate_manifest(record)
+            if phase == "measured":
+                measured.append(trial)
+            _emit_measured("trial", workload=workload["id"], phase=phase, index=index, error_code=code,
+                           host_before=host, device_memory_before=memory,
+                           readings_before=readings["before"], readings_after=readings["after"],
+                           attention_implementation=loaded.model.config._attn_implementation,
+                           measurement=trial.as_record(), manifest=record)
+            if failure is not None:
+                break
+        _emit_measured("summary", workload=workload["id"], session_id=record["provenance"]["session_id"],
+                       **summarize_trials(measured, code, interval=interval))
         if failure is not None:
-            break
-    emit("summary", session_id=record["provenance"]["session_id"], **summarize_trials(measured, code))
-    if failure is not None:
-        try:
-            raise failure
-        finally:
-            failure = None  # Its traceback holds this frame; break that cycle.
+            try:
+                raise failure
+            finally:
+                failure = None  # Its traceback holds this frame; break that cycle.
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -265,9 +319,10 @@ def main(argv: list[str] | None = None) -> int:
     Exit 0: configured drafts or successful adapter requests; 2: invalid preflight;
     3: failed request; 130: interruption. Success never implies GPU qualification.
     Stdout may contain synthetic prompt/output evidence: keep captures outside Git.
-    With --measure, lines are instead one record per trial, embedding its manifest,
-    and one summary per workload. A failure before the first trial still prints the
-    plain incomplete manifest. No destination files or golden comparisons exist here.
+    With --measure, lines are instead one load record, then for each workload two
+    series of trials. Each trial embeds its manifest and each series has a summary.
+    A failure before the load record prints only the plain incomplete manifest. No
+    destination files or golden comparisons exist here.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("windows-cpu", "t4-fp16"), required=True)
@@ -279,7 +334,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--offline", action="store_true", help="Never acquire missing assets")
     parser.add_argument("--execute", action="store_true", help="Load/generate only on a separately authorized host")
     parser.add_argument("--measure", action="store_true",
-        help="With --execute: time two warmups and five measured trials per workload")
+        help="With --execute: time the load, then two warmups and five measured trials "
+             "of generation and of prompt-to-text per workload")
     args = parser.parse_args(argv)
     try:
         if args.measure and not args.execute:
@@ -309,8 +365,13 @@ def main(argv: list[str] | None = None) -> int:
             record = _draft(config, args.source_sha, args.dirty, args.patch_sha256, session)
             if args.execute:
                 if loaded is None:
-                    loaded = load_reference(config, offline=args.offline)
+                    loaded = load_reference(config, offline=args.offline,
+                                            clock=time.perf_counter if args.measure else None)
                     determinism = configure_determinism(loaded)
+                    if args.measure:
+                        load = LoadMeasurement(**loaded.load_timing)
+                        record = None  # From here on, the measured lines are the evidence.
+                        _emit_measured("load", session_id=session, **asdict(load))
                 if args.measure:
                     record = None  # Each trial now owns and prints its own manifest.
                     _measure_workload(workload, loaded, config, determinism, lambda: _draft(

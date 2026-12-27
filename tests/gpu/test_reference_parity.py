@@ -853,7 +853,7 @@ def tiny_smoke(state):
 def asset_inventory(state, offline):
     from vortex.executor.reference_config import MODEL_ID, REVISION
     from vortex.executor.reference_loading import _ASSETS, _assets
-    snapshot, _, identities = _assets(state["backend"], offline)
+    snapshot, _, identities, _ = _assets(state["backend"], offline)
     entries = {}
     for name, identity in _ASSETS.items():
         raw = verify_asset(snapshot / name, identity)
@@ -892,12 +892,12 @@ def offline_negative(state):
             "empty_cache": True}
 
 
-def guarded_load(state, *, offline):
+def guarded_load(state, *, offline, clock=None):
     from vortex.executor.reference_loading import load_reference
     require(offline is True, "OFFLINE_REQUIRED")
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     deny_network()
-    loaded = load_reference(state["config"], offline=True)
+    loaded = load_reference(state["config"], offline=True, clock=clock)
     require(dict(loaded.assets) == state["assets"] and dict(loaded.environment) == state["report"],
             "LOAD_IDENTITY_DRIFT")
     return loaded

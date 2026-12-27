@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import asdict, fields
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import signal
 import stat
 import sys
 from typing import BinaryIO
+from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
@@ -27,14 +29,17 @@ from publication import secret_present, strict_json
 from vortex.executor.reference_loading import SYNTHETIC_PROMPTS
 from vortex.executor.reference_manifest import _canonical_bytes, canonical_digest, validate_manifest
 from vortex.metrics.baseline_measurement import (
-    MEASURED_TRIALS, WARMUP_TRIALS, TimingMemory, TrialMeasurement, count_useful_tokens, summarize_trials,
+    GENERATION_INTERVAL, INTERVALS, MEASURED_TRIALS, MEASUREMENT_SCHEMA_VERSION, WARMUP_TRIALS, LoadMeasurement,
+    TimingMemory, TrialMeasurement, count_useful_tokens, summarize_trials,
 )
+from vortex.metrics.trial_readings import CPU_COUNTERS, GPU_VALUES
 
 _MAX_FILE_BYTES = 1_048_576
 _SUMS, _COMPLETE, _INCOMPLETE = "SHA256SUMS", "COMPLETE", "INCOMPLETE"
 _PROMPTS = dict(zip(("A", "B", "C"), SYNTHETIC_PROMPTS))
 _SCHEDULE = [("warmup", index + 1) for index in range(WARMUP_TRIALS)]
 _SCHEDULE += [("measured", index + 1) for index in range(MEASURED_TRIALS)]
+_SERIES_LINES = len(_SCHEDULE) + 1  # The trials of one interval and their summary.
 # Absolute local paths, email addresses and Hugging Face tokens. The leading exclusions
 # keep "and/or", "4/2", "(a + b)/2", URLs and the chat template's "</think>" legal.
 _PRIVATE = re.compile(r"(?i)file:/|(?<![a-z0-9])[a-z]:[\\/]|\\\\[a-z0-9]"
@@ -47,8 +52,9 @@ _ERRORS = {
     "PRIVATE_DATA": "A record held a credential, address, local path, user name or host name.",
     "IO_FAILED": "Reading or writing failed; check free space and permissions.",
     "CHECKSUM_MISMATCH": "A saved file is missing, changed, unexpected or unreadable.",
-    "SERIES_INCOMPLETE": "A workload has no summary, or fewer than three successful measured trials.",
-    "OUTPUT_MISMATCH": "Repeated output changed, so no timing in that series can be used.",
+    "SERIES_INCOMPLETE": "A workload lacks a summary for an interval, or that series has fewer than three "
+                         "successful measured trials.",
+    "OUTPUT_MISMATCH": "Repeated output changed, so no timing in that workload can be used.",
     "UNFINISHED": "The export stopped before its final checks.",
 }
 
@@ -75,7 +81,7 @@ def _measurement(result: dict) -> TrialMeasurement:
     """Rebuild the trial from its inputs; every other recorded field must follow from them."""
     timing = result["timing"]
     trial = TrialMeasurement(result["outcome"], None if timing is None else TimingMemory(**timing),
-                             result["generated_tokens"], result["useful_tokens"])
+                             result["generated_tokens"], result["useful_tokens"], result["interval"])
     _same(result, trial.as_record())
     return trial
 
@@ -89,53 +95,89 @@ def _host(host: dict) -> None:
              and (load is None or (type(load) is float and load >= 0)))
 
 
+def _readings(readings: dict, device: str) -> None:
+    """Accept only the known readings; null is a value that the platform did not give."""
+    _require(readings.keys() == {"process_cpu_seconds", "system_cpu_ticks", *GPU_VALUES})
+    seconds, ticks = readings["process_cpu_seconds"], readings["system_cpu_ticks"]
+    _require(type(seconds) is float and seconds >= 0)
+    if ticks is not None:
+        _require(ticks.keys() == set(CPU_COUNTERS) and any(ticks.values())
+                 and all(type(value) is int and value >= 0 for value in ticks.values()))
+    for name in GPU_VALUES:
+        value = readings[name]
+        _require(value is None or (device != "cpu" and type(value) is int and value >= 0))
+
+
+def _load_label(record: dict, accepted: list[dict]) -> str:
+    """Check the one load line, which opens a run and names its session."""
+    session = record["session_id"]
+    _require(not accepted and str(UUID(session)) == session)
+    load = LoadMeasurement(**{field.name: record[field.name] for field in fields(LoadMeasurement)})
+    _same(record, {"measurement_schema_version": MEASUREMENT_SCHEMA_VERSION, "kind": "load",
+                   "session_id": session, **asdict(load)})
+    return "load"
+
+
 def _measured_label(record: dict, accepted: list[dict]) -> str:
     """Check a trial or summary against the whitelist and the order the runner prints them in."""
     workload = record["workload"]
     prompt = _PROMPTS[workload]
-    series = [item for item in accepted if item["workload"] == workload]
-    common = {"measurement_schema_version": 2, "workload": workload}
+    session = accepted[0]["session_id"]  # The load line comes before every trial.
+    done = [item for item in accepted if item.get("workload") == workload]
+    # Every earlier workload is finished, so only this one can have an unfinished part.
+    _require(len(done) == (len(accepted) - 1) % (len(INTERVALS) * _SERIES_LINES))
+    position = len(done) // _SERIES_LINES
+    interval, series = INTERVALS[position], done[position * _SERIES_LINES:]
+    name = workload if interval == GENERATION_INTERVAL else f"{workload}-prompt-to-text"
+    common = {"measurement_schema_version": MEASUREMENT_SCHEMA_VERSION, "workload": workload}
     if record["kind"] == "summary":
         code = series[-1]["error_code"]
         _require(series[-1]["kind"] == "trial" and (code is not None or len(series) == len(_SCHEDULE)))
-        _same(record, {**common, "kind": "summary",
-                       "session_id": series[0]["manifest"]["provenance"]["session_id"],
+        _same(record, {**common, "kind": "summary", "session_id": session,
                        **summarize_trials([_measurement(item["measurement"]) for item in series
-                                           if item["phase"] == "measured"], code)})
-        return f"{workload}-summary"
+                                           if item["phase"] == "measured"], code, interval=interval)})
+        return f"{name}-summary"
 
     phase, index = _SCHEDULE[len(series)]
     manifest, code, memory = record["manifest"], record["error_code"], record["device_memory_before"]
     host, attention = record["host_before"], record["attention_implementation"]
+    before, after = record["readings_before"], record["readings_after"]
     _same(record, {**common, "kind": "trial", "phase": phase, "index": index, "error_code": code,
                    "host_before": host, "device_memory_before": memory, "attention_implementation": attention,
+                   "readings_before": before, "readings_after": after,
                    "measurement": record["measurement"], "manifest": manifest})
     validate_manifest(manifest)
     _host(host)
     # A refused setting is evidence for a failed trial, but a successful one always ran eager.
     _require(attention == "eager" or (not manifest["complete"] and (attention is None or type(attention) is str)))
     trial = _measurement(record["measurement"])
-    _require(manifest["outcome"] == trial.outcome)
-    if accepted:
-        # The first failure ends a run, and one bundle holds one run.
-        _require(accepted[-1]["error_code"] is None and manifest["provenance"]["session_id"]
-                 == accepted[0]["manifest"]["provenance"]["session_id"])
+    _require(trial.interval == interval and manifest["outcome"] == trial.outcome)
+    # The first failure ends a run, and one bundle holds one run.
+    _require(accepted[-1].get("error_code") is None and manifest["provenance"]["session_id"] == session)
+    _require(all(item["manifest"]["provenance"]["run_id"] != manifest["provenance"]["run_id"]
+                 for item in accepted if item["kind"] == "trial"))
+    for readings in (before, after):
+        if readings is not None:
+            _readings(readings, manifest["config"]["device"])
+    _require(before is not None or after is None)
+    _require(after is None or before["process_cpu_seconds"] <= after["process_cpu_seconds"])
     if memory is not None:
         _require(memory.keys() == {"free_bytes", "total_bytes"}
                  and all(type(value) is int and value >= 0 for value in memory.values()))
     if trial.complete:
         ids = manifest["outputs"]["generated_ids"]
-        _require(code is None and manifest["numerical"]["prompt"]["messages"][0]["content"] == prompt
+        _require(code is None and after is not None
+                 and manifest["numerical"]["prompt"]["messages"][0]["content"] == prompt
                  and (trial.timing.baseline_allocated_bytes is None) == (manifest["config"]["device"] == "cpu")
                  and trial.generated_tokens == len(ids)
                  and trial.useful_tokens == count_useful_tokens(ids, manifest["generation"]["eos_token_id"]))
         # The first trial succeeded if this one did; a silent change must not enter the bundle.
-        first = series[0]["manifest"] if series else manifest
+        first = done[0]["manifest"] if done else manifest
         _require(ids == first["outputs"]["generated_ids"]
                  and manifest["comparison_key_sha256"] == first["comparison_key_sha256"])
     else:
         _require(re.fullmatch(r"[A-Z_]{1,64}", code) is not None and manifest["numerical"] is None)
-    return f"{workload}-{phase}-{index}"
+    return f"{name}-{phase}-{index}"
 
 
 def _strings(value: object) -> Iterator[str]:
@@ -173,9 +215,9 @@ def _accept(record: Mapping[str, object], accepted: list[dict]) -> tuple[str, by
         owned = json.loads(data)
         if "kind" in owned:
             _require(not accepted or "kind" in accepted[0])
-            label = _measured_label(owned, accepted)
+            label = (_load_label if owned["kind"] == "load" else _measured_label)(owned, accepted)
         else:
-            # A failure before the first trial prints one plain manifest and nothing else.
+            # A failure before the load line prints one plain manifest and nothing else.
             validate_manifest(owned)
             _require(not accepted and owned["numerical"] is None)
             label = "manifest"
@@ -191,8 +233,11 @@ def _unfinished(accepted: list[dict]) -> str | None:
     """Return why these records are not a complete run, or None."""
     if any(item.get("error_code") == "OUTPUT_MISMATCH" for item in accepted):
         return "OUTPUT_MISMATCH"
-    complete = {item["workload"] for item in accepted if item.get("kind") == "summary" and item["complete"]}
-    return None if complete and all(item.get("workload") in complete for item in accepted) else "SERIES_INCOMPLETE"
+    complete = [item["workload"] for item in accepted if item.get("kind") == "summary" and item["complete"]]
+    workloads = {item["workload"] for item in accepted if "workload" in item}
+    # The accepted order allows one summary for each interval.
+    finished = workloads and all(complete.count(workload) == len(INTERVALS) for workload in workloads)
+    return None if finished else "SERIES_INCOMPLETE"
 
 
 def _create(destination: Path) -> Path:
@@ -328,7 +373,7 @@ def verify_bundle(bundle: Path) -> dict[str, object]:
     except (OSError, ValueError):
         raise ExportError("CHECKSUM_MISMATCH") from None
     return {"complete": True, "sha256sums_sha256": digest,
-            "workloads": [item["workload"] for item in accepted if item["kind"] == "summary"]}
+            "workloads": list(dict.fromkeys(item["workload"] for item in accepted if item["kind"] == "summary"))}
 
 
 def _read_lines(stream: BinaryIO) -> Iterator[Mapping[str, object]]:
