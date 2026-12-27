@@ -65,11 +65,11 @@ Windows. Metadata resolution is not a native installation or GPU qualification.
 
 Significant dependencies:
 
-- Torch supplies tensors, CUDA metadata and the future execution backend.
+- Torch supplies tensors, CUDA metadata and the execution backend.
 - Transformers supplies native Qwen3, GenerationConfig and DynamicCache APIs.
 - Tokenizers and Hugging Face Hub are required by Transformers; their compatible
   lines are Tokenizers `>=0.21,<0.22` and Hub `>=0.30,<1.0`.
-- Safetensors supplies the intended future weight format. NumPy, packaging,
+- Safetensors supplies the weight format. NumPy, packaging,
   regex, PyYAML, tqdm and HTTP/cache dependencies are required transitively.
 - Jinja2/MarkupSafe, SymPy/mpmath, NetworkX, fsspec and typing extensions are
   Torch dependencies. The GPU lock additionally includes Torch's required CUDA
@@ -111,8 +111,10 @@ patch version.
 
 ### Linux cloud bootstrap
 
-Run these steps only on the disposable machine of a free cloud session, after a separate
-approval of the exact source SHA. **NOT VERIFIED:** nobody has run them yet.
+Run these steps only on the disposable machine of a free cloud session, or of an existing
+Colab Pro plan under the [workflow's exception](reference-gpu-workflow.md#limits), after a separate
+approval of the exact source SHA. They passed in three Colab sessions on a paid Colab plan.
+**NOT VERIFIED:** a free session and Kaggle.
 
 Before the first download, read the current security notices for Python, its bundled
 OpenSSL, uv and pip. Stop if these steps can reach an open issue.
@@ -250,10 +252,11 @@ No pretrained weights, tensors, model construction or downloads are involved.
 
 `IMPORTS_VERIFIED` means only the exact installed metadata/import/API gates
 passed. The verifier always reports `qualified=false` and
-`forward_smoke=NOT_VERIFIED`: no model execution has been authorized here.
+`forward_smoke=NOT_VERIFIED`, because it does not run a model.
 Actual small-model forward/cache-growth smoke, native FP16, GPU driver/device
-qualification and pretrained correctness remain separate gates. Skipped tests
-or successful resolution cannot satisfy them.
+qualification and pretrained correctness remain separate gates, which the
+[GPU harness](../tests/gpu/README.md) checks. Skipped tests or successful
+resolution cannot satisfy them.
 
 Observed on 30 October 2026: the isolated Windows CPython 3.11.18 environment
 installed all 25 locked wheels, passed `pip check`, and returned
@@ -265,17 +268,18 @@ origins and archive-hash receipts matched the then-current complete lock before
 imports. That historical profile used pip 26.2.2; the updated pip 26.3 profile
 requires separate Windows qualification.
 
-Linux has a resolved 43-wheel inventory and reviewed target metadata only.
-Native Linux installation/imports, CUDA metadata from that installed build,
-the actual driver and T4, FP16 forward and cache growth are **NOT VERIFIED**.
-Windows forward/cache growth is also **NOT VERIFIED**. Neither execution
-profile is fully qualified.
+Linux has a resolved 43-wheel inventory. Native installation/imports, CUDA
+metadata from that installed build, FP16 forward and cache growth passed on
+[one Colab setup](reference-gpu-workflow.md). Kaggle, other GPUs and other
+drivers are **NOT VERIFIED**. Windows forward/cache growth is also **NOT VERIFIED**.
+The verifier still reports `qualified=false` for both profiles.
 
 Each native installation and cloud/GPU run needs a separate approval.
 The [pip 26.3 vendor inventory](https://github.com/pypa/pip/blob/26.3/src/pip/_vendor/vendor.txt)
 contains urllib3 2.8.0, replacing the reviewed affected vendored 2.7.0 paths.
-This is source evidence; the installed behavior remains **NOT VERIFIED**. It does not
-qualify a pretrained golden.
+This is source evidence. pip 26.3 also installed all 43 locked Linux wheels in the three
+Colab sessions. The installed behavior on Windows remains **NOT VERIFIED**. None of this
+qualifies a pretrained golden.
 
 Current advisory review supports only the restricted native-Qwen/eager path.
 Historical pins are not vulnerability-free. In particular:
@@ -310,7 +314,7 @@ flowchart TD
     I --> V[Versions, hashes, imports and API checks]
     V -->|failure| E[NOT VERIFIED with reason code]
     V -->|pass| C[IMPORTS VERIFIED]
-    C --> G[Future authorized forward and GPU qualification]
+    C --> G[Separately authorized forward and GPU qualification]
     G --> Q[Qualified execution profile only with actual evidence]
 ```
 

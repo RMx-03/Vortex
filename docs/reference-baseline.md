@@ -3,8 +3,11 @@
 The reference configuration and schema validators run offline with Python's
 standard library. They do not load a model, import inference libraries, probe
 devices or qualify an environment. Optional loading and HF generation adapters
-are separate from those validators. Real pretrained execution, golden token
-capture and measurements remain NOT VERIFIED.
+are separate from those validators. Real pretrained execution, token capture and
+timed runs passed on a Colab Tesla T4 only. The
+[GPU workflow](reference-gpu-workflow.md) gives the exact setup and lists what is
+still NOT VERIFIED. All GPU evidence named on this page is private, so a reader
+cannot check it.
 
 ## Immutable intended configuration
 
@@ -25,8 +28,9 @@ are rejected.
 These are intended profiles, not execution support claims. The
 [environment contract](reference-environment.md) records complete dependency locks
 and historical Windows import evidence. Both profiles now select pip 26.3;
-that evidence does not qualify the updated Windows profile. Actual model loading,
-driver support and FP16 execution remain NOT VERIFIED. No automatic device, dtype or backend selection is permitted.
+that evidence does not qualify the updated Windows profile. Model loading and FP16
+execution passed for `t4-fp16` on a Colab Tesla T4 with driver 580.82.07. Other GPUs
+and drivers, and any model on Windows, remain NOT VERIFIED. No automatic device, dtype or backend selection is permitted.
 BF16 and other devices require separately reviewed profiles.
 
 The prompt limit counts tokens **after** chat templating. Integer limits are
@@ -66,8 +70,9 @@ Only a caller that passes `clock` gets the
 describe the contract; invoking loading is a separate execution action.
 Local development uses synthetic assets and factories. Real pretrained
 loading requires a separately authorized host and the matching installed profile.
-Do not run a pretrained model on the local development laptop. No actual loading,
-weight acquisition or forward execution was performed to validate this adapter.
+Do not run a pretrained model on the local development laptop. Local and continuous
+integration tests never load the pretrained model or its weights.
+Real loading passed on a Colab Tesla T4.
 
 The loader validates the immutable configuration and boolean offline flag before
 I/O. It reuses the existing environment verifier in a bounded isolated process
@@ -194,7 +199,9 @@ Transformers 4.53.3 chat-template API with a tiny synthetic tokenizer, controlle
 artifact identities and small CPU input tensors. It never calls `load_reference`
 or constructs a model. Passing it verifies API compatibility only, not the real
 Qwen tokenizer, full asset hashes, pretrained loading, GPU/FP16, generated IDs,
-numerical parity or performance. Those remain **NOT VERIFIED**. The generation
+numerical parity or performance. The GPU runs checked pretrained loading, FP16 and
+repeated token IDs on a Colab Tesla T4. They did not compare the output with another
+implementation, and no performance claim is made. The generation
 adapter below is tested separately; no custom decoding loop is implemented.
 
 ```mermaid
@@ -224,9 +231,11 @@ generate_reference(loaded, prompt, config) -> GenerationResult
 
 The convenience operation composes raw generation and materialization for untimed
 correctness work. It is the HF reference baseline, not Vortex's decoding engine.
-No weights are acquired by these functions. Real Qwen generation and GPU execution
-have **NOT BEEN VERIFIED**. Use only synthetic fixtures on the development laptop;
-real execution requires a separately authorized host and reviewed assets/profile.
+No weights are acquired by these functions. Real Qwen generation passed on a Colab
+Tesla T4 for the three fixed prompts. Long prompts and an answer that reaches the
+32-token limit are **NOT VERIFIED** on a GPU. Use only synthetic fixtures on the
+development laptop; real execution requires a separately authorized host and
+reviewed assets/profile.
 
 Each call constructs a new native `GenerationConfig` and passes
 `use_model_defaults=False`. The second control is essential in
@@ -305,8 +314,9 @@ python -m unittest discover -s tests/unit -p "test_reference_generation.py" -v
 python scripts/verify.py
 ```
 
-Future execution command, **only on a separately authorized host**, with reviewed
-cached assets and the matching profile (not executed during development):
+Execution command, **only on a separately authorized host**, with reviewed cached
+assets and the matching profile. **NOT VERIFIED:** nobody has run this direct command
+on a GPU. The GPU runs used the gated tests of the [GPU workflow](reference-gpu-workflow.md):
 
 ```sh
 PYTHONHASHSEED=0 CUBLAS_WORKSPACE_CONFIG=:4096:8 python benchmarks/run_baseline.py \
@@ -330,9 +340,10 @@ writes no files, compares no goldens and publishes nothing. `--measure` adds
 uses real 4.53.3 configuration/default-preparation and `DynamicCache` APIs, tiny
 Torch tensors and a stub generation call. It never constructs Qwen, calls a model
 forward, downloads weights or runs actual HF decoding. Unit/mock determinism and
-this API check are not evidence of pretrained token correctness. Actual Qwen
-tokenizer/model loading, EOS/cache behavior, native Linux/CUDA/FP16, repeated token
-parity and performance remain **NOT VERIFIED**.
+this API check are not evidence of pretrained token correctness. The GPU runs
+checked actual Qwen tokenizer/model loading, EOS/cache behavior, native
+Linux/CUDA/FP16 and repeated token parity on a Colab Tesla T4. No performance claim
+is made.
 
 ```mermaid
 flowchart TD
@@ -403,8 +414,10 @@ python -B -m unittest discover -s tests/gpu -p "test_reference_cache.py" -v
 ```
 
 Continuous integration runs CPU doubles only and confirms that both opt-in tests
-skip. The tiny native model, pretrained shapes, FP16 on CUDA and token agreement
-remain **NOT VERIFIED**.
+skip. The GPU test passed in three sessions on a Colab Tesla T4, with pretrained
+shapes, FP16 on CUDA and token agreement. The comparison with a saved capture was
+part of the last two sessions. The tiny random-weight CPU test has never run and
+remains **NOT VERIFIED**.
 
 ```mermaid
 flowchart LR
@@ -504,9 +517,10 @@ the supplied tokens; neither certifies actual execution or a pretrained golden.
 Incomplete/missing numerical evidence is rejected here. Independently qualified
 real reference evidence still requires a verified environment, actual authorized
 model execution, three fresh-cache repeats, one fresh-process replay and review.
-No unqualified or synthetic record is promoted to a golden by this tool. That
-capture/qualification work, actual Qwen parity and GPU behavior remain
-**NOT VERIFIED** and require separate authorization.
+No unqualified or synthetic record is promoted to a golden by this tool. One run
+completed these steps on a Colab Tesla T4, and its output is approved as a private
+reference for that exact setup. It is not in this repository. Any other reference
+needs the same steps and separate authorization.
 
 ```mermaid
 flowchart TD
@@ -716,7 +730,7 @@ correctness, environment compatibility, device behavior or performance.
 The actual greedy call must separately prove saved model defaults cannot enable
 sampling. Golden acceptance requires reviewed same-fingerprint repeats and a
 fresh-process replay. The offline comparator and opt-in capture controller are
-implemented; actual pretrained capture and golden qualification remain NOT VERIFIED.
+implemented.
 
 Keep real run records, raw token evidence, file inventories and environment
 qualification evidence outside the public checkout. Review exact working files
@@ -749,8 +763,7 @@ driver/security/resource verification and exact Python/uv executable identities.
 The [environment procedure](reference-environment.md#linux-cloud-bootstrap) pins the
 Python 3.11.18 build 20261026, uv 0.13.11, pip 26.3 and every wheel by SHA-256. It also
 states what it does not check. Primary and replay use one approval for the same source SHA.
-Installation, capture, evidence review and golden approval are separate steps. Linux CUDA,
-pretrained execution and human golden approval remain NOT VERIFIED.
+Installation, capture, evidence review and golden approval are separate steps.
 
 Before native work, supervised workers verify that Python honored
 `PYTHONHASHSEED=0`, with no user-site imports, safe import-path handling and
@@ -791,8 +804,10 @@ golden approval. Capture/export completion markers never approve a golden. The
 controller preserves the verifier's original `qualified:false` import report and
 stores tiny-smoke qualification separately. Schema 1 and its comparison contract
 remain unchanged. Synthetic success/failure tests establish controller behavior
-only; actual pinned weights/tokenization/inference, Linux CUDA, twelve real
-captures, destination export and golden approval remain NOT VERIFIED.
+only. The success path, with pinned weights, twelve real captures and destination
+export, also passed in three sessions on a Colab Tesla T4. Failure handling on a real
+GPU remains NOT VERIFIED, including the GPU library's own out-of-memory error, which no
+test raises.
 
 ```mermaid
 flowchart TD

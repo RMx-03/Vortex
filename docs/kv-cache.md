@@ -17,7 +17,7 @@ The exact adapter, tensor layout and attention mechanism are undecided. `past_ke
 
 ## Inspecting the model-owned cache
 
-Stage A has a bounded diagnostic, [`inspect_prefill_decode`](reference-baseline.md#bounded-prefill-and-decode-cache-inspection). It runs one prefill and one decode forward on the pinned reference model and records the shape, positions, dtype, device and payload size of the native `DynamicCache`. Its contract is tested with CPU doubles. Real pretrained and CUDA results are **NOT VERIFIED**.
+Stage A has a bounded diagnostic, [`inspect_prefill_decode`](reference-baseline.md#bounded-prefill-and-decode-cache-inspection). It runs one prefill and one decode forward on the pinned reference model and records the shape, positions, dtype, device and payload size of the native `DynamicCache`. Its contract is tested with CPU doubles. The check also passed with the pinned model and its three fixed prompts on [one Colab setup](reference-gpu-workflow.md). Kaggle, other GPUs and long prompts are **NOT VERIFIED**.
 
 In Transformers 4.53.3 this cache exposes `key_cache` and `value_cache` lists with one tensor per layer. Later versions use a different layer interface, so recheck the adapter before changing the pin. Each K or V tensor has shape `[batch, kv_heads, positions, head_dim]`. The pinned model sets `head_dim=128` explicitly, while `hidden_size / attention_heads` would give 64.
 

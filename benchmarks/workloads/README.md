@@ -1,6 +1,6 @@
 # Workloads
 
-Future synthetic workload definitions will be versioned here. **No workload generator, manifests or benchmark runner are implemented yet.** The fields below are a planned contract, not an existing validated JSON schema. Do not store confidential user prompts. Use the [benchmark metric/comparison protocol](../../docs/benchmarks.md) and [run/environment record](../../docs/reproducibility.md#run-record).
+Synthetic workload definitions are versioned here. [`phase0-prompts.json`](phase0-prompts.json) holds the three fixed prompts of the [reference baseline](../../docs/reference-baseline.md#cli-and-verification), and `benchmarks/run_baseline.py` reads it. **No workload generator, comparative workload manifest or comparative benchmark runner is implemented yet.** The fields below are a planned contract, not an existing validated JSON schema, and `phase0-prompts.json` does not follow it. Do not store confidential user prompts. Use the [benchmark metric/comparison protocol](../../docs/benchmarks.md) and [run/environment record](../../docs/reproducibility.md#run-record).
 
 ## Manifest contract
 

@@ -1,6 +1,6 @@
 # Results policy
 
-**No benchmark results exist yet.** Only separately approved sanitized evidence may be published deliberately. Raw output, retained private evidence and public evidence are different artifacts with different review requirements.
+**No benchmark result is published, and no comparison exists yet.** The timed reference runs left private records only. Only separately approved sanitized evidence may be published deliberately. Raw output, retained private evidence and public evidence are different artifacts with different review requirements.
 
 ## Current repository restrictions
 

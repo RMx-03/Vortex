@@ -1,6 +1,6 @@
 # Benchmark protocol
 
-**Planned protocol; no comparative benchmark runner, runtime measurements or performance results exist yet.** The one implemented part is the [sequential reference measurement](#sequential-reference-measurement) below, which has not run on a GPU. Separate correctness from performance: a variant must first pass the relevant [integration](../tests/integration/README.md) and [GPU correctness](../tests/gpu/README.md) checks. These checks are themselves planned. A faster incorrect output is not a serving improvement.
+**Planned protocol; no comparative benchmark runner and no measurement of the Vortex runtime exist yet.** The one implemented part is the [sequential reference measurement](#sequential-reference-measurement) below. It has run on a GPU, but its numbers are private and no performance result is published. Separate correctness from performance: a variant must first pass the relevant [integration](../tests/integration/README.md) and [GPU correctness](../tests/gpu/README.md) checks. For a Vortex variant, these checks are still planned. A faster incorrect output is not a serving improvement.
 
 ## Comparable systems and workloads
 
@@ -53,7 +53,7 @@ Collect profiler traces in separate labelled runs: instrumentation, console prin
 
 `benchmarks/run_baseline.py --measure` times the pinned Hugging Face reference, one request at a time. It describes one method on one device. It does not serve concurrent requests, compare systems or establish an improvement, a capacity or a latency guarantee.
 
-**NOT VERIFIED: no GPU measurement has run and no performance number exists.** Continuous integration checks the ordering, arithmetic and failure handling against a simulated device only.
+The [timed GPU test](#gpu-trials) passed in three sessions on [one Colab setup](reference-gpu-workflow.md). Only the last session used the current version, with the load record, both series and the waits for copies. The numbers are private. **NOT VERIFIED:** the direct command below on a GPU, Kaggle, other GPUs and time to first token. Continuous integration checks the ordering, arithmetic and failure handling against a simulated device only.
 
 Run it only on a separately authorized host with the locked environment and reviewed cached assets. Accept its numbers only after the [token parity qualification](../tests/gpu/README.md) passes for the same profile. The command does not check that qualification.
 

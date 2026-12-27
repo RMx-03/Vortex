@@ -1,9 +1,11 @@
 # GPU reference qualification
 
 `test_reference_parity.py` implements a bounded, opt-in capture controller and
-lightweight CPU regression fixtures. **Actual Linux/T4/pretrained execution is
-NOT VERIFIED.** Synthetic tests and wheel metadata do not qualify CUDA execution.
-No public golden arrays exist. Captures remain private and unreviewed until an
+lightweight CPU regression fixtures. The capture, the cache check and the timed run
+passed on [one Colab setup](../../docs/reference-gpu-workflow.md), with
+private evidence. **Kaggle and other GPUs are NOT VERIFIED.** Synthetic tests and
+wheel metadata do not qualify CUDA execution. One private reference is approved. No
+public golden arrays exist. All captures stay private. A new capture is unreviewed until an
 independent evidence audit and separate human approval.
 
 ## Local CPU verification
@@ -45,8 +47,8 @@ Build the environment with the [Linux cloud bootstrap](../../docs/reference-envi
 It fixes the Python archive, the uv 0.13.11 archive and every wheel by SHA-256, and it
 states what it does not check. The harness refuses every other uv version. It also checks
 the origin URL and archive hash of each installed wheel. Native installation, resource fit
-and cloud/GPU execution are **NOT VERIFIED**. Each run needs a separate approval. None of
-these steps approves a golden.
+and GPU execution passed on Colab only and are **NOT VERIFIED** on Kaggle. Each run needs a
+separate approval. None of these steps approves a golden.
 
 ## Exact opt-in controls
 
@@ -147,7 +149,7 @@ are active, and stdout is unbuffered before native work. Standalone CPU probes
 verify repeatable string and bytes hashes across independent processes.
 Python hash-seed evidence covers only interpreter hashing. Library RNG seeds,
 Torch deterministic operations and cuBLAS settings have separate controls.
-Exact pretrained token replay remains NOT VERIFIED until real qualification.
+Exact pretrained token replay needs a real capture. It passed in the three Colab sessions.
 
 A fresh offline-negative interpreter proves missing assets fail in a separate
 empty cache without network or model construction. The primary interpreter then
@@ -234,9 +236,9 @@ never writes a human golden approval.
 
 ## Planned GPU correctness gate
 
-The broader runtime checks below remain future work. This qualification harness
-has not been executed on a GPU. An environment probe and CPU tooling do not
-verify tensor execution, KV storage or pretrained model parity; missing
+The broader runtime checks below remain future work. The GPU runs of this harness
+cover the Hugging Face reference only, not a Vortex runtime. An environment probe and
+CPU tooling do not verify tensor execution, KV storage or pretrained model parity; missing
 hardware/dependencies are **NOT VERIFIED**.
 
 Before timing an implemented variant, record the pinned model/tokenizer revisions, source SHA, GPU/driver/CUDA/PyTorch/Transformers versions, precision, generation settings and seeds from the [run record](../../docs/reproducibility.md#run-record).

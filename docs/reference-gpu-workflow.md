@@ -3,8 +3,14 @@
 This runbook takes the pinned [reference baseline](reference-baseline.md) from a free
 Colab or private Kaggle session to a verified private copy of its evidence.
 
-**Status: NOT VERIFIED. Nobody has run this procedure on a GPU.** Each run needs a separate
-approval of its source SHA and session. No measurement exists.
+**Status: passed on Colab only, with prepared cells.** In three sessions in December 2026, the
+captures, the cache check, the timed runs and the export passed in FP16 on a Tesla T4 with
+driver 580.82.07. The sessions ran on a paid Colab plan. The load record, the prompt-to-text
+series and the copy step were part of the last session only. One private reference is approved.
+The evidence and the numbers are private, so a reader cannot check them, and the results hold
+only for this exact setup. They show that the tokens repeat, not that the answers are correct.
+Read [what is not verified](#not-verified) first. Each run needs a separate approval of its
+source SHA and session.
 
 ```mermaid
 flowchart TD
@@ -79,13 +85,15 @@ ldconfig -p | grep -E 'lib(cuda|nvidia-ml)\.so\.1'
 The last command must list both libraries, and `nvidia-smi` must work without
 `LD_LIBRARY_PATH`, because the harness does not pass it to its workers. If not, run
 `ldconfig /usr/lib64-nvidia` on Colab or `ldconfig /usr/local/nvidia/lib64` on Kaggle, then
-repeat both checks. **NOT VERIFIED:** whether either provider needs this.
+repeat both checks. Colab needed this in the one session where it was checked.
+**NOT VERIFIED:** whether Kaggle needs it.
 
 Continue only with a `Tesla T4` or `NVIDIA T4`, driver 560.35.05 or later, and at least
 8 GiB of free GPU memory, 8 GiB of available host memory and 4 GiB of free space on the
 evidence disk. The evidence disk is `/content` on Colab and `/kaggle/working` on Kaggle.
-`/tmp` must also hold the locked environment and the model assets. Their total size has not
-been measured, and the harness does not check `/tmp`.
+`/tmp` must also hold the locked environment and the model assets. On Colab, `df` showed
+6.6 GiB in use after the installation, and the model files add about 1.4 GiB. The peak during
+the installation was not recorded and can be higher. The harness does not check `/tmp`.
 
 The driver floor is a compatibility check. The approval in step 4 needs a separate security
 review of the exact driver version. In every other case, [defer](#defer).
@@ -196,7 +204,7 @@ trial, so start it in the background. The cells for the copies can then run besi
 
 ```sh
 cd "$SRC"
-VORTEX_GPU_EXECUTE=1 VORTEX_GPU_MEASURE=1 nohup timeout --kill-after=30 5400 "$PYTHON" -B -m unittest discover -s tests/gpu -p "test_baseline_measurement.py" -v \
+VORTEX_GPU_EXECUTE=1 VORTEX_GPU_MEASURE=1 setsid nohup timeout --kill-after=30 5400 "$PYTHON" -B -m unittest discover -s tests/gpu -p "test_baseline_measurement.py" -v \
   > "$RUN/timed-run.txt" 2>&1 < /dev/null &
 ```
 
@@ -269,8 +277,8 @@ Keep the session idle between a receipt and the next copy file, because other wo
 the trial. The pauses also change the timings. Read
 [what they change](benchmarks.md#gpu-trials) before you compare runs.
 
-**NOT VERIFIED:** whether each provider keeps the run alive in the background and lets you
-download a file while it runs.
+In one Colab session, the run stayed alive in the background and all 35 copies were
+downloaded while it ran. **NOT VERIFIED:** whether Kaggle allows both.
 
 ## 6. Export a private bundle
 
@@ -379,8 +387,13 @@ get a result, and do not report an estimate in its place.
 
 ## Not verified
 
-- Every step on a real Colab or Kaggle session, including the session limits and file panes.
-- The locked Linux environment, the T4 driver, FP16 execution and token parity.
-- Real timings and memory readings.
-- The exporter on a provider's disk. Continuous integration checks it with records from a
-  simulated device, on Linux and Windows.
+- Every step on Kaggle, and a free session on either provider.
+- The exact commands of this guide. The prepared Colab cells followed it, with differences. In
+  the last session, they started the timed run through a small script with `setsid nohup`,
+  wrote the receipts and made the final bundle from Python, and downloaded files with Colab's
+  `files.download` function.
+- Other GPU types and other driver versions.
+- Long prompts, and an answer that reaches the 32-token limit, on a GPU.
+- Failures on a real GPU. Continuous integration checks failure handling with a simulated
+  device, on Linux and Windows, but no test raises the GPU library's own out-of-memory error.
+- Time to first token. The runner receives no per-token events, so it cannot supply this value.
