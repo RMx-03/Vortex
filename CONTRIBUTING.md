@@ -12,7 +12,7 @@ After approval, stage only named files, inspect the entire staged diff and run t
 
 `feat/<component>-<scope>`, `fix/<component>-<scope>`, `refactor/<component>-<scope>`, `perf/<component>-<scope>`, `test/<component>-<scope>`, `docs/<topic>`, `chore/<scope>`.
 
-Use lowercase letters and digits, with single hyphens between alphanumeric groups; slash-separated components are permitted. Continue an approved existing task branch rather than creating branches for each scaffold document. The current scaffold branch is `chore/scaffold-foundation`.
+Use lowercase letters and digits, with single hyphens between alphanumeric groups; slash-separated components are permitted. Continue an approved existing task branch rather than creating branches for each scaffold document.
 
 ## Commit messages
 

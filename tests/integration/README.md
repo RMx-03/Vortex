@@ -1,10 +1,19 @@
-# Not yet implemented
+# Integration tests
 
-Tests in this directory will be introduced with approved runtime feature work.
+Four opt-in tests check the [reference baseline](../../docs/reference-baseline.md) against the installed libraries of the [locked environment](../../docs/reference-environment.md). Each one is skipped unless its variable is set, and none loads the pretrained model.
+
+| File | Variable | Status |
+| --- | --- | --- |
+| `test_reference_environment.py` | `VORTEX_REFERENCE_ENVIRONMENT=1` | Passed on Windows with the earlier lock |
+| `test_reference_loading.py` | `VORTEX_REFERENCE_TOKENIZER_API=1` | Passed on Windows with the earlier lock |
+| `test_reference_generation.py` | `VORTEX_REFERENCE_GENERATION_API=1` | Passed on Windows with the earlier lock |
+| `test_cache_inspection.py` | `VORTEX_CACHE_INSPECTION_API=1` | **NOT VERIFIED**, never run |
+
+These three passed in October and November 2026, with pip 26.2.2 and earlier versions of the code. No later run is recorded. Tests of the Vortex runtime will be introduced with approved runtime feature work.
 
 ## Planned cross-component gate
 
-This directory contains a plan, not an executable test suite. There is no HTTP runtime or integration harness yet. Future CPU integration checks will combine API/streaming, sequence state, admission, scheduler, batch engine and cache accounting with a deterministic fake executor; they do not establish GPU correctness or performance.
+This section is a plan, not an executable test suite. There is no HTTP runtime or cross-component harness yet. Future CPU integration checks will combine API/streaming, sequence state, admission, scheduler, batch engine and cache accounting with a deterministic fake executor; they do not establish GPU correctness or performance.
 
 Planned checks against the [runtime architecture](../../docs/architecture.md):
 
